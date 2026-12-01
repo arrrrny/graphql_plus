@@ -1,0 +1,211 @@
+{
+  "id": "2026-12-01-010843",
+  "generated_at": "2026-11-30T22:08:43.794671Z",
+  "language": "en",
+  "pages": [
+    {
+      "slug": "1-overview-a-high-performance-graphql-client-for-dart-and-flutter",
+      "title": "Overview: A High-Performance GraphQL Client for Dart and Flutter",
+      "file": "1-overview-a-high-performance-graphql-client-for-dart-and-flutter.md",
+      "section": "Get Started",
+      "level": "Beginner"
+    },
+    {
+      "slug": "2-quick-start-installing-packages-and-running-your-first-query",
+      "title": "Quick Start: Installing Packages and Running Your First Query",
+      "file": "2-quick-start-installing-packages-and-running-your-first-query.md",
+      "section": "Get Started",
+      "level": "Beginner"
+    },
+    {
+      "slug": "3-monorepo-layout-and-melos-tooling",
+      "title": "Monorepo Layout and Melos Tooling",
+      "file": "3-monorepo-layout-and-melos-tooling.md",
+      "section": "Get Started",
+      "level": "Beginner"
+    },
+    {
+      "slug": "4-running-the-star-wars-example-app",
+      "title": "Running the Star Wars Example App",
+      "file": "4-running-the-star-wars-example-app.md",
+      "section": "Get Started",
+      "level": "Beginner"
+    },
+    {
+      "slug": "5-wrapping-the-app-with-graphqlprovider-and-the-inheritedwidget-lookup",
+      "title": "Wrapping the App with GraphQLProvider and the InheritedWidget Lookup",
+      "file": "5-wrapping-the-app-with-graphqlprovider-and-the-inheritedwidget-lookup.md",
+      "section": "Get Started",
+      "group": "Your First Flutter Integration",
+      "level": "Beginner"
+    },
+    {
+      "slug": "6-query-mutation-and-subscription-widgets-at-a-glance",
+      "title": "Query, Mutation, and Subscription Widgets at a Glance",
+      "file": "6-query-mutation-and-subscription-widgets-at-a-glance.md",
+      "section": "Get Started",
+      "group": "Your First Flutter Integration",
+      "level": "Beginner"
+    },
+    {
+      "slug": "7-client-architecture-and-apollo-client-lineage",
+      "title": "Client Architecture and Apollo Client Lineage",
+      "file": "7-client-architecture-and-apollo-client-lineage.md",
+      "section": "Deep Dive",
+      "group": "Core Execution Engine",
+      "level": "Intermediate"
+    },
+    {
+      "slug": "8-querymanager-the-central-execution-entrypoint",
+      "title": "QueryManager: The Central Execution Entrypoint",
+      "file": "8-querymanager-the-central-execution-entrypoint.md",
+      "section": "Deep Dive",
+      "group": "Core Execution Engine",
+      "level": "Advanced"
+    },
+    {
+      "slug": "9-observablequery-and-the-streaming-rebroadcast-design",
+      "title": "ObservableQuery and the Streaming/Rebroadcast Design",
+      "file": "9-observablequery-and-the-streaming-rebroadcast-design.md",
+      "section": "Deep Dive",
+      "group": "Core Execution Engine",
+      "level": "Advanced"
+    },
+    {
+      "slug": "10-fetch-policies-and-error-policies",
+      "title": "Fetch Policies and Error Policies",
+      "file": "10-fetch-policies-and-error-policies.md",
+      "section": "Deep Dive",
+      "group": "Core Execution Engine",
+      "level": "Intermediate"
+    },
+    {
+      "slug": "11-options-and-queryresult-data-model",
+      "title": "Options and QueryResult Data Model",
+      "file": "11-options-and-queryresult-data-model.md",
+      "section": "Deep Dive",
+      "group": "Core Execution Engine",
+      "level": "Intermediate"
+    },
+    {
+      "slug": "12-operation-cancellation-and-fetchmore-pagination",
+      "title": "Operation Cancellation and fetchMore Pagination",
+      "file": "12-operation-cancellation-and-fetchmore-pagination.md",
+      "section": "Deep Dive",
+      "group": "Core Execution Engine",
+      "level": "Intermediate"
+    },
+    {
+      "slug": "13-normalized-cache-type-policies-and-dataidfromobject",
+      "title": "Normalized Cache, Type Policies, and dataIdFromObject",
+      "file": "13-normalized-cache-type-policies-and-dataidfromobject.md",
+      "section": "Deep Dive",
+      "group": "Caching and Normalization",
+      "level": "Advanced"
+    },
+    {
+      "slug": "14-store-abstraction-and-persistence-with-hivestore",
+      "title": "Store Abstraction and Persistence with HiveStore",
+      "file": "14-store-abstraction-and-persistence-with-hivestore.md",
+      "section": "Deep Dive",
+      "group": "Caching and Normalization",
+      "level": "Intermediate"
+    },
+    {
+      "slug": "15-optimistic-layers-and-transaction-handling",
+      "title": "Optimistic Layers and Transaction Handling",
+      "file": "15-optimistic-layers-and-transaction-handling.md",
+      "section": "Deep Dive",
+      "group": "Caching and Normalization",
+      "level": "Advanced"
+    },
+    {
+      "slug": "16-direct-cache-access-via-the-graphqldataproxy-api",
+      "title": "Direct Cache Access via the GraphQLDataProxy API",
+      "file": "16-direct-cache-access-via-the-graphqldataproxy-api.md",
+      "section": "Deep Dive",
+      "group": "Caching and Normalization",
+      "level": "Intermediate"
+    },
+    {
+      "slug": "17-fragment-read-and-write-operations",
+      "title": "Fragment Read and Write Operations",
+      "file": "17-fragment-read-and-write-operations.md",
+      "section": "Deep Dive",
+      "group": "Caching and Normalization",
+      "level": "Intermediate"
+    },
+    {
+      "slug": "18-the-link-system-and-gql_links-composition",
+      "title": "The Link System and gql_links Composition",
+      "file": "18-the-link-system-and-gql_links-composition.md",
+      "section": "Deep Dive",
+      "group": "Network and Links",
+      "level": "Intermediate"
+    },
+    {
+      "slug": "19-authlink-and-header-injection",
+      "title": "AuthLink and Header Injection",
+      "file": "19-authlink-and-header-injection.md",
+      "section": "Deep Dive",
+      "group": "Network and Links",
+      "level": "Intermediate"
+    },
+    {
+      "slug": "20-websocketlink-and-subscription-transport",
+      "title": "WebSocketLink and Subscription Transport",
+      "file": "20-websocketlink-and-subscription-transport.md",
+      "section": "Deep Dive",
+      "group": "Network and Links",
+      "level": "Advanced"
+    },
+    {
+      "slug": "21-cancellable-http-link-and-graphql-uploads",
+      "title": "Cancellable HTTP Link and GraphQL Uploads",
+      "file": "21-cancellable-http-link-and-graphql-uploads.md",
+      "section": "Deep Dive",
+      "group": "Network and Links",
+      "level": "Intermediate"
+    },
+    {
+      "slug": "22-exception-model-and-operationexception-wrapping",
+      "title": "Exception Model and OperationException Wrapping",
+      "file": "22-exception-model-and-operationexception-wrapping.md",
+      "section": "Deep Dive",
+      "group": "Error Handling",
+      "level": "Intermediate"
+    },
+    {
+      "slug": "23-hooks-api-usequery-usemutation-and-usesubscription",
+      "title": "Hooks API: useQuery, useMutation, and useSubscription",
+      "file": "23-hooks-api-usequery-usemutation-and-usesubscription.md",
+      "section": "Deep Dive",
+      "group": "Flutter Integration Layer",
+      "level": "Intermediate"
+    },
+    {
+      "slug": "24-cacheprovider-and-hive-initialization",
+      "title": "CacheProvider and Hive Initialization",
+      "file": "24-cacheprovider-and-hive-initialization.md",
+      "section": "Deep Dive",
+      "group": "Flutter Integration Layer",
+      "level": "Intermediate"
+    },
+    {
+      "slug": "25-testing-strategy-mock-servers-and-coverage",
+      "title": "Testing Strategy, Mock Servers, and Coverage",
+      "file": "25-testing-strategy-mock-servers-and-coverage.md",
+      "section": "Deep Dive",
+      "group": "Quality and Contribution",
+      "level": "Intermediate"
+    },
+    {
+      "slug": "26-contributing-guide-and-ci-build-workflow",
+      "title": "Contributing Guide and CI Build Workflow",
+      "file": "26-contributing-guide-and-ci-build-workflow.md",
+      "section": "Deep Dive",
+      "group": "Quality and Contribution",
+      "level": "Beginner"
+    }
+  ]
+}
