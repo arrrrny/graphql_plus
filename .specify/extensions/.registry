@@ -2,22 +2,12 @@
   "schema_version": "1.0",
   "extensions": {
     "bug": {
-      "version": "1.0.0",
+      "version": "1.1.0",
       "source": "local",
-      "manifest_hash": "sha256:1d0da5458f3c18ff08cf1602d88cecc33fad07068208951fb7128090cfa90c90",
+      "manifest_hash": "sha256:c5b1a445c4a4cd0359885d0b1aeedebf6e7cf8dbd79cc3f5a231e34b36012c3e",
       "enabled": true,
       "priority": 10,
       "registered_commands": {
-        "agy": [
-          "speckit.bug.assess",
-          "speckit.bug.fix",
-          "speckit.bug.test"
-        ],
-        "codex": [
-          "speckit.bug.assess",
-          "speckit.bug.fix",
-          "speckit.bug.test"
-        ],
         "kimi": [
           "speckit.bug.assess",
           "speckit.bug.issue",
@@ -25,27 +15,33 @@
           "speckit.bug.fix",
           "speckit.bug.pr",
           "speckit.bug.test"
-        ],
-        "zed": [
-          "speckit.bug.assess",
-          "speckit.bug.fix",
-          "speckit.bug.test"
         ]
       },
-      "registered_skills": [
-        "speckit-bug-assess",
-        "speckit-bug-issue",
-        "speckit-bug-fetch",
-        "speckit-bug-fix",
-        "speckit-bug-pr",
-        "speckit-bug-test"
-      ],
-      "installed_at": "2026-11-12T20:40:30.036713+00:00"
+      "registered_skills": [],
+      "installed_at": "2026-12-27T10:33:37.554543+00:00"
+    },
+    "chore": {
+      "version": "1.0.0",
+      "source": "local",
+      "manifest_hash": "sha256:ae455f9153a5ec3d4d9fed41efb1c6c5c66f22e1dd43fbd3a98bb2d728fb65b6",
+      "enabled": true,
+      "priority": 10,
+      "registered_commands": {
+        "kimi": [
+          "speckit.chore.assess",
+          "speckit.chore.issue",
+          "speckit.chore.fetch",
+          "speckit.chore.implement",
+          "speckit.chore.pr"
+        ]
+      },
+      "registered_skills": [],
+      "installed_at": "2026-12-27T10:33:39.048577+00:00"
     },
     "tdd": {
-      "version": "2.0.1",
+      "version": "2.0.2",
       "source": "local",
-      "manifest_hash": "sha256:f2d979f9e8560477b85d0d0e8f4cce3eded0d16f0eeec1b143eba97e4c43c4ae",
+      "manifest_hash": "sha256:3b5d13d439c05ec2b809a7ccb951bc939c3fbea2994b77c0c3a81c07dc1ebe35",
       "enabled": true,
       "priority": 10,
       "registered_commands": {
@@ -56,13 +52,27 @@
           "speckit.tdd.verify"
         ]
       },
-      "registered_skills": [
-        "speckit-tdd-setup",
-        "speckit-tdd-plan",
-        "speckit-tdd-run",
-        "speckit-tdd-verify"
-      ],
-      "installed_at": "2026-11-12T20:50:17.625857+00:00"
+      "registered_skills": [],
+      "installed_at": "2026-12-27T10:33:40.818308+00:00"
+    },
+    "workaround": {
+      "version": "1.0.0",
+      "source": "local",
+      "manifest_hash": "sha256:3049a363bab2d1883df9cc9e6cc857e1f504227a412ac0e8ad616f6f7003c2ae",
+      "enabled": true,
+      "priority": 10,
+      "registered_commands": {
+        "kimi": [
+          "speckit.workaround.record",
+          "speckit.workaround.list",
+          "speckit.workaround.assess",
+          "speckit.workaround.revert",
+          "speckit.workaround.verify",
+          "speckit.workaround.pr"
+        ]
+      },
+      "registered_skills": [],
+      "installed_at": "2026-12-27T10:33:42.966201+00:00"
     }
   }
 }
