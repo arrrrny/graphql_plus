@@ -1,6 +1,8 @@
 installed:
 - bug
+- chore
 - tdd
+- workaround
 settings:
   auto_execute_hooks: true
 hooks:
