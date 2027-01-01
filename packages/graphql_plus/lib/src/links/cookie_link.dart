@@ -172,7 +172,8 @@ class CookieLink extends Link {
       if (tracked) {
         final HttpLinkResponseContext? context =
             response.context.entry<HttpLinkResponseContext>();
-        final Map<String, String>? headers = context?.headers;
+        final Map<String, String>? headers =
+            context == null ? null : _headersOf(context);
         if (headers != null) {
           cookieStore.addCookiesFromResponse(uri, headers);
         }
@@ -203,6 +204,29 @@ class CookieLink extends Link {
         },
       ),
     );
+  }
+
+  /// The response headers to record cookies from.
+  ///
+  /// Prefers [HttpLinkResponseContext.rawHeaders] so repeated `set-cookie`
+  /// headers survive: `.headers` collapses each key to its last value, which
+  /// would drop every cookie but the last. Repeated `set-cookie` entries are
+  /// joined with `', '` (the `InMemoryCookieStore` parser splits them without
+  /// breaking `Expires` dates); every other key keeps its last value. Falls
+  /// back to `.headers` when no `rawHeaders` are present.
+  static Map<String, String>? _headersOf(HttpLinkResponseContext context) {
+    final rawHeaders = context.rawHeaders;
+    if (rawHeaders != null) {
+      return rawHeaders.map(
+        (key, values) => MapEntry(
+          key,
+          key.toLowerCase() == 'set-cookie'
+              ? values.join(', ')
+              : (values.isEmpty ? '' : values.last),
+        ),
+      );
+    }
+    return context.headers;
   }
 }
 
