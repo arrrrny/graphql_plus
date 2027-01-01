@@ -70,6 +70,57 @@ void main() {
       expect(queue.length, 2);
     });
 
+    test(
+        'mutating nested variables after enqueue does not alter the queued entry',
+        () async {
+      final queue = OfflineMutationQueue();
+      final variables = <String, dynamic>{
+        'filter': <String, dynamic>{'title': 'original'},
+        'tags': <String>['a'],
+      };
+
+      await queue.enqueue(mutationRequest(variables: variables));
+
+      // The caller keeps mutating its own nested structures after enqueue.
+      (variables['filter'] as Map<String, dynamic>)['title'] =
+          'MUTATED_BY_CALLER';
+      (variables['tags'] as List<String>).add('MUTATED_BY_CALLER');
+
+      final queued = queue.head!.variables;
+      expect(queued['filter'], <String, dynamic>{'title': 'original'});
+      expect(queued['tags'], <String>['a']);
+      // The entry owns a copy, not a view of the caller's maps.
+      expect(queued['filter'], isNot(variables['filter']));
+      expect(queued['tags'], isNot(variables['tags']));
+    });
+
+    test(
+        'mutating a nested list of maps after enqueue does not alter the entry',
+        () async {
+      final queue = OfflineMutationQueue();
+      final variables = <String, dynamic>{
+        'items': <Map<String, dynamic>>[
+          <String, dynamic>{'id': '1'},
+          <String, dynamic>{'id': '2'},
+        ],
+      };
+
+      await queue.enqueue(mutationRequest(variables: variables));
+
+      (variables['items'] as List<Map<String, dynamic>>)[1]['id'] = 'MUTATED';
+      (variables['items'] as List<Map<String, dynamic>>).add(
+        <String, dynamic>{'id': '3'},
+      );
+
+      expect(
+        queue.head!.variables['items'],
+        <Map<String, dynamic>>[
+          <String, dynamic>{'id': '1'},
+          <String, dynamic>{'id': '2'},
+        ],
+      );
+    });
+
     test('dedup compares payloads, so reordered variables still fold',
         () async {
       final queue = OfflineMutationQueue();
