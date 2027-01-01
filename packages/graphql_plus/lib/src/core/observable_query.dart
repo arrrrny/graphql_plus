@@ -326,29 +326,31 @@ class ObservableQuery<TParsed> {
       ..._onDataCallbacks,
       if (!fromRebroadcast) _maybeRebroadcast,
     ];
-    for (final callback in callbacks) {
-      await callback(result);
-    }
+    try {
+      for (final callback in callbacks) {
+        await callback(result);
+      }
+    } finally {
+      // callback removal and lifecycle completion must run even when a
+      // callback threw, so a sideEffectsBlocking query is not stranded open
+      if (lifecycle != QueryLifecycle.closed &&
+          result != null &&
+          result.isConcrete) {
+        // avoid removing new callbacks
+        _onDataCallbacks.removeWhere((cb) =>
+            callbacks.contains(cb) &&
+            !_notRemovableOnDataCallbacks.contains(cb));
 
-    if (lifecycle == QueryLifecycle.closed) {
-      // .close(force: true) was called
-      return;
-    }
-
-    if (result!.isConcrete) {
-      // avoid removing new callbacks
-      _onDataCallbacks.removeWhere((cb) =>
-          callbacks.contains(cb) && !_notRemovableOnDataCallbacks.contains(cb));
-
-      // if there are new callbacks, there is maybe another inflight mutation
-      if (_onDataCallbacks.isEmpty) {
-        if (lifecycle == QueryLifecycle.sideEffectsBlocking) {
-          lifecycle = QueryLifecycle.completed;
-          close();
-        }
-        // the mutation has been completed, but disposal has not been requested
-        if (lifecycle == QueryLifecycle.sideEffectsPending) {
-          lifecycle = QueryLifecycle.completed;
+        // if there are new callbacks, there is maybe another inflight mutation
+        if (_onDataCallbacks.isEmpty) {
+          if (lifecycle == QueryLifecycle.sideEffectsBlocking) {
+            lifecycle = QueryLifecycle.completed;
+            close();
+          }
+          // the mutation has been completed, but disposal has not been requested
+          if (lifecycle == QueryLifecycle.sideEffectsPending) {
+            lifecycle = QueryLifecycle.completed;
+          }
         }
       }
     }
