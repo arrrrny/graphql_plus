@@ -286,7 +286,8 @@ void main() {
           if (result != null && result.isOptimistic) {
             cache.writeQuery(
               firstRequest,
-              data: updateSingleResponse('optimisticFirstUpdated', id: '1').data!,
+              data:
+                  updateSingleResponse('optimisticFirstUpdated', id: '1').data!,
             );
           }
         },
@@ -302,7 +303,8 @@ void main() {
           if (result != null && result.isOptimistic) {
             cache.writeQuery(
               secondRequest,
-              data: updateSingleResponse('optimisticSecondUpdated', id: '2').data!,
+              data: updateSingleResponse('optimisticSecondUpdated', id: '2')
+                  .data!,
             );
           }
         },
@@ -317,7 +319,8 @@ void main() {
     // The reported bug: settling mutation 1 wiped mutation 2's optimistic patch
     // (and its .update child) because both shared the one-off id '0'.
     expect(
-      cache.readQuery(secondRequest, optimistic: true)?['updateSingle']?['name'],
+      cache.readQuery(secondRequest, optimistic: true)?['updateSingle']
+          ?['name'],
       'optimisticSecondUpdated',
       reason: 'settling mutation 1 removed mutation 2\'s optimistic patch '
           '(both shared the _oneOffOpId)',
@@ -334,7 +337,8 @@ void main() {
       'networkSecond',
     );
     expect(
-      cache.readQuery(firstRequest, optimistic: false)?['updateSingle']?['name'],
+      cache.readQuery(firstRequest, optimistic: false)?['updateSingle']
+          ?['name'],
       'networkFirst',
     );
     // both optimistic patches are cleaned up once their mutations settled
