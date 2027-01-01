@@ -70,7 +70,8 @@ void main() {
       expect(queue.length, 2);
     });
 
-    test('mutating nested variables after enqueue does not alter the queued entry',
+    test(
+        'mutating nested variables after enqueue does not alter the queued entry',
         () async {
       final queue = OfflineMutationQueue();
       final variables = <String, dynamic>{
@@ -81,7 +82,8 @@ void main() {
       await queue.enqueue(mutationRequest(variables: variables));
 
       // The caller keeps mutating its own nested structures after enqueue.
-      (variables['filter'] as Map<String, dynamic>)['title'] = 'MUTATED_BY_CALLER';
+      (variables['filter'] as Map<String, dynamic>)['title'] =
+          'MUTATED_BY_CALLER';
       (variables['tags'] as List<String>).add('MUTATED_BY_CALLER');
 
       final queued = queue.head!.variables;
@@ -92,7 +94,8 @@ void main() {
       expect(queued['tags'], isNot(variables['tags']));
     });
 
-    test('mutating a nested list of maps after enqueue does not alter the entry',
+    test(
+        'mutating a nested list of maps after enqueue does not alter the entry',
         () async {
       final queue = OfflineMutationQueue();
       final variables = <String, dynamic>{

@@ -311,7 +311,8 @@ class OfflineMutationQueue {
       id: _allocateId(),
       document: printNode(request.operation.document),
       operationName: request.operation.operationName,
-      variables: Map<String, dynamic>.from(request.variables),
+      variables:
+          jsonDecode(jsonEncode(request.variables)) as Map<String, dynamic>,
       idempotencyKey: key,
       createdAt: now ?? DateTime.now().toUtc(),
     );
