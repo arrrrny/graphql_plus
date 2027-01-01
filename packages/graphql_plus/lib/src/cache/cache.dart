@@ -347,7 +347,9 @@ class GraphQLCache extends NormalizingDataProxy {
   ///
   /// A `null` [ttl] removes the override. Re-arming the TTL of an entity that
   /// is already cached restarts its expiry from now; a non-positive [ttl]
-  /// expires it immediately.
+  /// expires it immediately. An entity cached before any TTL or size limit
+  /// was configured has no bookkeeping entry, so [ttl] creates one (and its
+  /// size) when the value is in the store.
   void setTtl(String dataId, Duration? ttl) {
     if (ttl == null) {
       _ttlOverrides.remove(dataId);
@@ -356,6 +358,23 @@ class GraphQLCache extends NormalizingDataProxy {
     }
     final entry = _entries[dataId];
     if (entry == null) {
+      if (ttl == null) {
+        return;
+      }
+      // Without bookkeeping the entity's expiry is never tracked or swept, so
+      // create it - but only for a value that is actually in the store.
+      final value = store.get(dataId);
+      if (value == null) {
+        return;
+      }
+      final now = _clock();
+      final size = maxSizeBytes == null ? 0 : _estimateSize(value);
+      _entries[dataId] = _CacheEntry(
+        expiresAt: now.add(ttl),
+        touchedAt: now,
+        size: size,
+      );
+      _trackedSize += size;
       return;
     }
     final now = _clock();
