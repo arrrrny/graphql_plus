@@ -447,7 +447,7 @@ extension WithType on Request {
         .toList();
     if (operation.operationName != null) {
       definitions.removeWhere(
-        (node) => node.name!.value != operation.operationName,
+        (node) => node.name?.value != operation.operationName,
       );
     }
     // TODO differentiate error types, add exception
