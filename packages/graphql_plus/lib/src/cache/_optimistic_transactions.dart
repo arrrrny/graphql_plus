@@ -65,7 +65,10 @@ class OptimisticProxy extends NormalizingDataProxy {
     }
     // the cache calls `patch.data.containsKey(rootId)`,
     // so this is not an infinite loop
-    return data[rootId] ?? cache.readNormalized(rootId, optimistic: true);
+    if (data.containsKey(rootId)) {
+      return data[rootId];
+    }
+    return cache.readNormalized(rootId, optimistic: true);
   }
 
   // TODO consider using store for optimistic patches
