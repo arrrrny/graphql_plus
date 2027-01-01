@@ -67,6 +67,42 @@ class _SeededCookieStore implements CookieStore {
   }
 }
 
+/// A downstream link that answers every request with a canned [response] and
+/// records the `Cookie` header it was sent — the seam that feeds [CookieLink]
+/// a synthetic `HttpLinkResponseContext`, including the `rawHeaders` shape
+/// [DioLink] produces for repeated `Set-Cookie` headers.
+class _FakeHttpLink extends Link {
+  _FakeHttpLink(this.response);
+
+  final Response response;
+
+  final List<String?> seenCookie = [];
+
+  @override
+  Stream<Response> request(Request request, [NextLink? forward]) async* {
+    seenCookie.add(_cookieHeader(request));
+    yield response;
+  }
+
+  static String? _cookieHeader(Request request) {
+    final headers = request.context.entry<HttpLinkHeaders>()?.headers ??
+        const <String, String>{};
+    for (final entry in headers.entries) {
+      if (entry.key.toLowerCase() == 'cookie') return entry.value;
+    }
+    return null;
+  }
+}
+
+/// Wraps [context] in the [Response] shape a downstream link returns.
+Response _responseWith(HttpLinkResponseContext context) => Response(
+      data: const {
+        'viewer': {'id': '1'}
+      },
+      response: const {},
+      context: Context().withEntry(context),
+    );
+
 Request _viewerRequest({Map<String, String> headers = const {}}) => Request(
       operation: Operation(document: gql('{ viewer { id } }')),
       context: headers.isEmpty
@@ -177,6 +213,46 @@ void main() {
       // The header is a `; `-joined list in path-length order; both cookies
       // must survive.
       expect(server.seenCookie.last, anyOf('a=1; b=2', 'b=2; a=1'));
+    });
+
+    test('records every Set-Cookie header carried in rawHeaders', () async {
+      // The DioLink shape: HttpLinkResponseContext.rawHeaders keeps both
+      // values, while .headers collapses them to the last.
+      final downstream = _FakeHttpLink(_responseWith(HttpLinkResponseContext(
+        statusCode: 200,
+        rawHeaders: const {
+          'set-cookie': ['a=1; Path=/', 'b=2; Path=/']
+        },
+      )));
+      final link = Link.from([
+        CookieLink(uri: Uri.parse('https://api.example.com/graphql')),
+        downstream,
+      ]);
+
+      await link.request(_viewerRequest()).first;
+      await link.request(_viewerRequest()).first;
+
+      expect(downstream.seenCookie, [isNull, anyOf('a=1; b=2', 'b=2; a=1')]);
+    });
+
+    test('still records a single Set-Cookie given as headers (HttpLink shape)',
+        () async {
+      // HttpLink feeds the context via headers; the constructor derives
+      // rawHeaders from it (single value each), so this is the unchanged
+      // path and must keep working.
+      final downstream = _FakeHttpLink(_responseWith(HttpLinkResponseContext(
+        statusCode: 200,
+        headers: const {'set-cookie': 'only=1; Path=/'},
+      )));
+      final link = Link.from([
+        CookieLink(uri: Uri.parse('https://api.example.com/graphql')),
+        downstream,
+      ]);
+
+      await link.request(_viewerRequest()).first;
+      await link.request(_viewerRequest()).first;
+
+      expect(downstream.seenCookie.last, 'only=1');
     });
 
     test('an Expires value with a comma is parsed as one cookie, not two',
