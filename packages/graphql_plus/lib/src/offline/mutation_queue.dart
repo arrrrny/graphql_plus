@@ -274,9 +274,8 @@ class OfflineMutationQueue {
   /// pending, that entry is kept and its id is returned. Entries are compared
   /// by their canonical payload (printed document, operation name and
   /// canonicalized variables) and not by the hashed [QueuedMutation
-  /// .idempotencyKey]: the hash is only as wide as the platform keeps its
-  /// integers — dart2js truncates it to 32 bits — so a collision there would
-  /// silently fold a distinct write into an existing entry.
+  /// .idempotencyKey]: the hash is a 64-bit fingerprint, and a collision
+  /// would silently fold a distinct write into an existing entry.
   ///
   /// Throws a [MutationQueueFullException] when the queue is at [maxEntries]
   /// and the payload is not already queued.
@@ -469,8 +468,8 @@ class OfflineMutationQueue {
 /// and independent of variable ordering, so a mutation replayed after a restart
 /// is still recognized as the one that was queued. It is a wire-facing tag, not
 /// a dedup token: [OfflineMutationQueue] deduplicates by comparing canonical
-/// payloads, because this hash is only as wide as the platform keeps its
-/// integers (dart2js truncates it to 32 bits, native keeps 64).
+/// payloads, because this 64-bit hash is still only a fingerprint, not a
+/// dedup token.
 String offlineIdempotencyKeyFor({
   required String document,
   String? operationName,
@@ -501,20 +500,26 @@ Object? _canonicalize(Object? value) {
   return value;
 }
 
+final BigInt _fnvOffsetBasis64 = BigInt.parse('cbf29ce484222325', radix: 16);
+final BigInt _fnvPrime64 = BigInt.parse('100000001b3', radix: 16);
+final BigInt _fnvMask64 = BigInt.parse('FFFFFFFFFFFFFFFF', radix: 16);
+
 /// FNV-1a over the canonical payload. Deterministic across runs on one
 /// platform, which a persisted idempotency key has to be.
 ///
-/// This is 64-bit FNV-1a on the VM. On web (dart2js) bitwise arithmetic
-/// truncates to 32 bits and the multiply loses precision past 2^53, so the
-/// key there is effectively ~32-bit and does not match what native computes.
-/// Nothing depends on that width: the queue never deduplicates on this value
-/// (entries are compared by their canonical payload), it only rides the
-/// replayed request as [OfflineIdempotencyKey].
+/// Computed with [BigInt] so it is full 64-bit unsigned FNV-1a: the same
+/// 16-hex-char key on the VM and on web (dart2js), with no leading '-'.
+/// The previous 64-bit integer literals did not compile under dart2js, and
+/// on the VM a signed 64-bit int emitted a negative hex string once bit 63
+/// was set. Nothing depends on the key beyond being stable and 16 hex
+/// chars: the queue never deduplicates on this value (entries are compared
+/// by their canonical payload), it only rides the replayed request as
+/// [OfflineIdempotencyKey].
 String _fnv1a(String input) {
-  var hash = 0xcbf29ce484222325;
+  var hash = _fnvOffsetBasis64;
   for (final int byte in utf8.encode(input)) {
-    hash ^= byte;
-    hash = (hash * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF;
+    hash ^= BigInt.from(byte);
+    hash = (hash * _fnvPrime64) & _fnvMask64;
   }
   return hash.toRadixString(16).padLeft(16, '0');
 }
