@@ -397,7 +397,7 @@ class CancellableHttpLink extends Link {
         .toList();
     if (request.operation.operationName != null) {
       definitions.removeWhere(
-        (node) => node.name!.value != request.operation.operationName,
+        (node) => node.name?.value != request.operation.operationName,
       );
     }
     if (definitions.length != 1) return false;

@@ -100,7 +100,7 @@ abstract class BaseOptions<TParsed extends Object?> {
         document.definitions.whereType<OperationDefinitionNode>().toList();
     if (operationName != null) {
       definitions.removeWhere(
-        (node) => node.name!.value != operationName,
+        (node) => node.name?.value != operationName,
       );
     }
     // TODO differentiate error types, add exception
