@@ -511,11 +511,11 @@ void main() {
       expect(server.hits, 1, reason: 'a failed refresh must not replay');
     });
 
-    test('a failed replay surfaces the original error and completes the stream',
+    test('a failed replay surfaces the second error and closes the stream',
         () async {
       final server = _AuthServer(
         firstStatus: 401,
-        secondStatus: 401,
+        secondStatus: 403,
         firstResponse: {
           'errors': [
             {'message': 'token expired'}
@@ -523,7 +523,7 @@ void main() {
         },
         secondResponse: {
           'errors': [
-            {'message': 'token still expired'}
+            {'message': 'forbidden after refresh'}
           ]
         },
       );
@@ -548,12 +548,124 @@ void main() {
             );
       }, (Object error, StackTrace _) => uncaught.add(error));
 
-      // The subscription must terminate: a replay that fails surfaces the original error
-      // and then closes, rather than leaving the listener hanging.
+      // The subscription must terminate: a replay that fails surfaces the replay's
+      // own error (the second one) and then closes, rather than the original 401.
       await done.future.timeout(const Duration(seconds: 10));
       expect(failure, isA<HttpLinkServerException>());
+      final serverError = failure! as HttpLinkServerException;
+      expect(
+        serverError.statusCode,
+        403,
+        reason: 'the replay error must surface, not the original 401',
+      );
+      expect(
+        serverError.parsedResponse?.errors?.map((e) => e.message) ??
+            const <String>[],
+        contains('forbidden after refresh'),
+        reason: 'the replay error message must surface',
+      );
       expect(uncaught, isEmpty);
       expect(server.hits, 2, reason: 'exactly one replay');
+    });
+
+    test('a throwing getToken during refresh still surfaces the original 401',
+        () async {
+      final server = _AuthServer(
+        firstStatus: 401,
+        firstResponse: {
+          'errors': [
+            {'message': 'token expired'}
+          ]
+        },
+        secondResponse: {
+          'data': {
+            'viewer': {'id': '1'}
+          }
+        },
+      );
+      await server.start();
+      addTearDown(server.stop);
+
+      var calls = 0;
+      final link = Link.from([
+        AuthLink(
+          getToken: () {
+            calls++;
+            if (calls == 2) throw StateError('token mint exploded');
+            return 'Bearer token-$calls';
+          },
+          onAuthError: (_) => true,
+        ),
+        HttpLink(server.url),
+      ]);
+
+      final uncaught = <Object>[];
+      Object? thrown;
+      await runZonedGuarded(() async {
+        try {
+          await link.request(_viewerRequest()).first;
+        } catch (error) {
+          thrown = error;
+        }
+      }, (Object error, StackTrace _) => uncaught.add(error));
+
+      expect(thrown, isA<HttpLinkServerException>());
+      expect(
+        (thrown! as HttpLinkServerException).statusCode,
+        401,
+        reason:
+            'a refresh failure must surface the original 401, not the refresh failure',
+      );
+      expect(uncaught, isEmpty, reason: 'no uncaught async errors');
+      expect(server.hits, 1, reason: 'a failed refresh must not replay');
+    });
+
+    test(
+        'cancelling the consumer while the replay is in flight cancels the replay stream',
+        () async {
+      final server = _AuthServer(
+        firstStatus: 401,
+        firstResponse: {
+          'errors': [
+            {'message': 'token expired'}
+          ]
+        },
+        secondResponse: {
+          'data': {
+            'viewer': {'id': '1'}
+          }
+        },
+      );
+      await server.start();
+      addTearDown(server.stop);
+
+      final replaySubscribed = Completer<void>();
+      final replayCancelled = Completer<void>();
+      final gate = _ReplayGateForward(
+        serverUrl: server.url,
+        replaySubscribed: replaySubscribed,
+        replayCancelled: replayCancelled,
+      );
+      addTearDown(gate.dispose);
+
+      final link = Link.from([
+        AuthLink(getToken: () => 'Bearer token', onAuthError: (_) => true),
+        gate,
+      ]);
+
+      final sub = link.request(_viewerRequest()).listen((_) {});
+
+      // Wait until the refresh completed and the replay subscription is established.
+      await replaySubscribed.future.timeout(const Duration(seconds: 10));
+
+      // Cancel the consumer while the replay is in flight.
+      await sub.cancel();
+
+      await replayCancelled.future.timeout(const Duration(seconds: 5));
+
+      expect(replayCancelled.isCompleted, isTrue,
+          reason:
+              'cancelling the consumer must cancel the in-flight replay stream');
     });
   });
 }
@@ -592,5 +704,45 @@ class _AlwaysFailingLink extends Link {
       parsedResponse: parsed,
       statusCode: 401,
     );
+  }
+}
+
+/// Forwards the initial request to the real server (which answers 401 and triggers
+/// a refresh) and the replay to a stream that stays open until the test closes it,
+/// reporting when that replay subscription is established (onListen) and when it is
+/// cancelled (onCancel).
+class _ReplayGateForward extends Link {
+  _ReplayGateForward({
+    required this.serverUrl,
+    required this.replaySubscribed,
+    required this.replayCancelled,
+  });
+
+  final String serverUrl;
+  final Completer<void> replaySubscribed;
+  final Completer<void> replayCancelled;
+
+  int _requests = 0;
+  StreamController<Response>? _replayController;
+
+  @override
+  Stream<Response> request(Request request, [NextLink? forward]) {
+    if (++_requests == 1) {
+      // The initial request: the real peer answers 401 and triggers the refresh.
+      return HttpLink(serverUrl).request(request);
+    }
+    // The replay: an open, silent stream. onListen fires when AuthLink subscribes
+    // to it; onCancel fires when that subscription is cancelled.
+    final controller = StreamController<Response>(
+      onListen: replaySubscribed.complete,
+      onCancel: replayCancelled.complete,
+    );
+    _replayController = controller;
+    return controller.stream;
+  }
+
+  Future<void> dispose() async {
+    final controller = _replayController;
+    if (controller != null && !controller.isClosed) await controller.close();
   }
 }
