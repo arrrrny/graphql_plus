@@ -737,9 +737,26 @@ class QueryManager {
   void closeQuery(ObservableQuery<Object?> observableQuery,
       {bool fromQuery = false}) {
     if (!fromQuery) {
-      observableQuery.close(fromManager: true);
+      // close() defers (and reports sideEffectsBlocking) while side effects
+      // are pending: the query stays open and must stay registered in `queries`
+      // until it actually reaches closed.
+      final state = observableQuery.close(fromManager: true);
+      if (state is QueryLifecycle) {
+        if (state == QueryLifecycle.closed) {
+          queries.remove(observableQuery.queryId);
+        }
+      } else {
+        // close() is async: the deferred path resolves with the final lifecycle
+        state.then((s) {
+          if (s == QueryLifecycle.closed) {
+            queries.remove(observableQuery.queryId);
+          }
+        });
+      }
+    } else {
+      // the query itself chose to proceed past the sideEffectsPending check
+      queries.remove(observableQuery.queryId);
     }
-    queries.remove(observableQuery.queryId);
   }
 
   int generateQueryId() {
