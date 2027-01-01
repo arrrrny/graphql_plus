@@ -324,5 +324,43 @@ void main() {
 
       cancellationToken.dispose();
     });
+
+    test('cancel after normal completion does not throw', () async {
+      when(link.request(any)).thenAnswer(
+        (_) => Stream.fromIterable([
+          Response(
+            data: <String, dynamic>{'test': 'data'},
+            response: {},
+          ),
+        ]),
+      );
+
+      final operation = client.queryCancellable(
+        QueryOptions(
+          document: parseString('query { test }'),
+          fetchPolicy: FetchPolicy.networkOnly,
+        ),
+      );
+
+      final result = await operation.result;
+      expect(result.hasException, isFalse);
+
+      // Late cancel after the operation completed and disposed its token
+      // must be a no-op, not a StateError.
+      expect(() => operation.cancel(), returnsNormally);
+
+      expect(result.hasException, isFalse);
+      expect(result.data, equals({'test': 'data'}));
+    });
+
+    test('dispose then cancel then dispose does not throw', () {
+      final token = CancellationToken();
+
+      token.dispose();
+
+      expect(() => token.cancel(), returnsNormally);
+      expect(token.isCancelled, isFalse);
+      expect(() => token.dispose(), returnsNormally);
+    });
   });
 }
