@@ -1758,8 +1758,7 @@ Future<void> main() async {
       try {
         final decoded = jsonDecode(write) as Map<String, dynamic>;
         final type = decoded['type'];
-        return (type == 'start' || type == 'subscribe') &&
-            decoded['id'] == id;
+        return (type == 'start' || type == 'subscribe') && decoded['id'] == id;
       } catch (_) {
         return false;
       }
@@ -1783,8 +1782,8 @@ Future<void> main() async {
           .first;
 
       final writes = <String>[];
-      client.socketChannel!.stream.listen((message) =>
-          writes.add(message as String));
+      client.socketChannel!.stream
+          .listen((message) => writes.add(message as String));
 
       final subscription = client.subscribe(
         Request(
@@ -1816,11 +1815,13 @@ Future<void> main() async {
       expect(
         writes.where((m) => isStartOrSubscribeFor(m, fixedUuid)),
         isEmpty,
-        reason: 'cancelling during async serialize must not send a start/subscribe',
+        reason:
+            'cancelling during async serialize must not send a start/subscribe',
       );
     });
 
-    test('subscription error emits the error and closes the response', () async {
+    test('subscription error emits the error and closes the response',
+        () async {
       final client = getTestClient(wsUrl: wsUrl, autoReconnect: false);
       addTearDown(() async => client.dispose());
 
@@ -1830,9 +1831,9 @@ Future<void> main() async {
 
       // Attach the start detector before triggering onListen (listening to the
       // response stream) so the start write cannot slip past it.
-      final startWritten = client.socketChannel!
-          .stream
-          .firstWhere((message) => (message as String).contains('"id":"$fixedUuid"') &&
+      final startWritten = client.socketChannel!.stream
+          .firstWhere((message) =>
+              (message as String).contains('"id":"$fixedUuid"') &&
               (message.contains('"type":"start"') ||
                   message.contains('"type":"subscribe"')))
           .timeout(const Duration(seconds: 5));
@@ -1846,7 +1847,7 @@ Future<void> main() async {
       final events = <Object>[];
       final responseSubscription = subscription.listen(
         (response) => events.add(response),
-        onError: (error) => events.add(error),
+        onError: (Object error) => events.add(error),
         onDone: () => events.add('done'),
       );
 
@@ -1856,7 +1857,11 @@ Future<void> main() async {
       client.socketChannel!.sink.add(jsonEncode({
         'type': 'error',
         'id': fixedUuid,
-        'payload': {'errors': [{'message': 'boom'}]},
+        'payload': {
+          'errors': [
+            {'message': 'boom'}
+          ]
+        },
       }));
 
       await waitForCondition(
@@ -1866,6 +1871,40 @@ Future<void> main() async {
       );
       expect(events[0], isA<SubscriptionError>());
       await responseSubscription.cancel();
+    });
+
+    test('onCancel cancels every underlying message subscription', () async {
+      final client = getTestClient(wsUrl: wsUrl, autoReconnect: false);
+      addTearDown(() async => client.dispose());
+
+      await client.connectionState
+          .where((state) => state == SocketConnectionState.connected)
+          .first;
+
+      final subscription = client.subscribe(
+        Request(
+          operation: Operation(document: parseString('subscription { foo }')),
+        ),
+        true,
+      );
+      final responseSubscription = subscription.listen((_) {});
+
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(
+        client.activeMessageSubscriptions,
+        greaterThan(0),
+        reason: 'the subscription should have live message dispatchers',
+      );
+
+      // Cancelling the response fires onCancel, which must cancel the data
+      // dispatcher and the completion watcher immediately.
+      await responseSubscription.cancel();
+
+      await waitForCondition(
+        () => client.activeMessageSubscriptions == 0,
+        message: 'onCancel should cancel every message subscription',
+        timeout: const Duration(seconds: 5),
+      );
     });
   });
 }

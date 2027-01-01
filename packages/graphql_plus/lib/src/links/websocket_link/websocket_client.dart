@@ -305,6 +305,21 @@ class SocketClient {
   final HashMap<String, SubscriptionListener> _subscriptionInitializers =
       HashMap();
 
+  /// Live per-subscription message dispatchers (the data [messageSub] and the
+  /// [timeoutSub] completion/timeout watcher), tracked so
+  /// [activeMessageSubscriptions] can assert that tearing a response down
+  /// cancels every listener on the socket. See #88.
+  final Set<StreamSubscription<GraphQLSocketMessage>> _messageSubscribers =
+      <StreamSubscription<GraphQLSocketMessage>>{};
+
+  /// Number of live per-subscription message dispatchers.
+  ///
+  /// Test hook: after `response.onCancel` (or a terminal
+  /// `SubscriptionError`/`SubscriptionComplete`) this must drop for the
+  /// affected subscription, so no listener stays attached to the socket.
+  @visibleForTesting
+  int get activeMessageSubscriptions => _messageSubscribers.length;
+
   bool _connectionWasLost = false;
   bool _wasDisposed = false;
 
@@ -684,6 +699,26 @@ class SocketClient {
     );
     final StreamController<Response> response = StreamController<Response>();
     StreamSubscription<SocketConnectionState>? sub;
+    StreamSubscription<GraphQLSocketMessage>? messageSub;
+    StreamSubscription<GraphQLSocketMessage>? timeoutSub;
+
+    /// Cancels and untracks this call's message dispatchers (the data
+    /// [messageSub] and the [timeoutSub] watcher) and clears the slots. Used
+    /// on cancel, on a terminal message, and before re-subscribing after a
+    /// reconnect, so no listener stays attached to a dead stream. See #88.
+    void cancelMessageSubscriptions() {
+      final tracked = <StreamSubscription<GraphQLSocketMessage>>[
+        if (messageSub != null) messageSub!,
+        if (timeoutSub != null) timeoutSub!,
+      ];
+      for (final trackedSubscription in tracked) {
+        _messageSubscribers.remove(trackedSubscription);
+        trackedSubscription.cancel();
+      }
+      messageSub = null;
+      timeoutSub = null;
+    }
+
     final bool addTimeout =
         !payload.isSubscription && config.queryAndMutationTimeout != null;
 
@@ -711,6 +746,10 @@ class SocketClient {
 
       sub?.cancel();
       sub = waitForConnectedState.listen((_) async {
+        // Reconnect re-runs this callback: tear down the previous connection's
+        // message dispatchers before re-subscribing on the new stream. A no-op
+        // on the first listen. See #88.
+        cancelMessageSubscriptions();
         final Stream<GraphQLSocketMessage> dataErrorComplete = _messages.where(
           (GraphQLSocketMessage message) {
             if (message is SubscriptionData) {
@@ -749,38 +788,57 @@ class SocketClient {
                 .where((message) => message is SubscriptionComplete)
                 .take(1);
 
-        subscriptionComplete.listen(
+        // A single dispatcher for every inbound message of this subscription.
+        // The previous four independent `.listen` calls were never cancelled in
+        // `response.onCancel`, leaking one listener per subscription per
+        // connection until the next inbound message or socket close. #88
+        messageSub = dataErrorComplete.listen(
+          (message) {
+            switch (message) {
+              case SubscriptionData() || SubscriptionNext():
+                response.add(parse(message.toJson()));
+              case SubscriptionError():
+                // Surface the error and tear the subscription down: without
+                // the close the listeners hang until timeout (or forever for
+                // subscriptions) and the message subscriptions stay attached
+                // to the socket.
+                response.addError(message);
+                cancelMessageSubscriptions();
+                response.close();
+              case SubscriptionComplete():
+                cancelMessageSubscriptions();
+                response.close();
+            }
+          },
+          onDone: () {
+            final tracked = messageSub;
+            if (tracked != null) _messageSubscribers.remove(tracked);
+          },
+          onError: (Object error, StackTrace stackTrace) {
+            final tracked = messageSub;
+            if (tracked != null) _messageSubscribers.remove(tracked);
+          },
+        );
+        _messageSubscribers.add(messageSub!);
+
+        timeoutSub = subscriptionComplete.listen(
           (_) => response.close(),
           onDone: () {
+            final tracked = timeoutSub;
+            if (tracked != null) _messageSubscribers.remove(tracked);
             if (!config.autoReconnect) {
               response.close();
             }
           },
-          onError: (_) {
+          onError: (Object error, StackTrace stackTrace) {
+            final tracked = timeoutSub;
+            if (tracked != null) _messageSubscribers.remove(tracked);
             if (!config.autoReconnect) {
               response.close();
             }
           },
         );
-
-        dataErrorComplete
-            .where((message) => message is SubscriptionData)
-            .cast<SubscriptionData>()
-            .listen((message) => response.add(
-                  parse(message.toJson()),
-                ));
-
-        dataErrorComplete
-            .where((message) => message is SubscriptionNext)
-            .whereType<SubscriptionNext>()
-            .listen((message) => response.add(
-                  parse(message.toJson()),
-                ));
-
-        dataErrorComplete
-            .where((message) => message is SubscriptionError)
-            .cast<SubscriptionError>()
-            .listen((message) => response.addError(message));
+        _messageSubscribers.add(timeoutSub!);
 
         if (!_subscriptionInitializers[id]!.hasBeenTriggered) {
           // Claim the slot before awaiting: the async serialization below
@@ -809,8 +867,14 @@ class SocketClient {
             }
             // A connection-state check is not enough here: by resume time
             // the replacement connection is connected again, which is why
-            // _write's own check does not already prevent the duplicate.
-            if (identical(socketChannel, channelAtClaim)) {
+            // _write's own check does not already prevent the duplicate. The
+            // initializer slot and the response's liveness are the real guards:
+            // if the response was cancelled while this serialization was in
+            // flight, the initializer is gone and the response closed, so an
+            // orphan start/subscribe must not be written. See #88.
+            if (identical(socketChannel, channelAtClaim) &&
+                _subscriptionInitializers.containsKey(id) &&
+                !response.isClosed) {
               _write(operation);
             }
             // else: the connection was replaced mid-serialization; the
@@ -834,6 +898,11 @@ class SocketClient {
       _subscriptionInitializers.remove(id);
 
       sub?.cancel();
+      // Tear down this subscription's message dispatchers immediately: the
+      // leaked listeners would otherwise stay attached to the socket until the
+      // next inbound message or socket close, multiplying on every reconnect.
+      // See #88.
+      cancelMessageSubscriptions();
       // AppSync unregisters a subscription with a stop message, exactly like
       // the legacy graphql-ws protocol.
       if ((protocol == GraphQLProtocol.graphqlWs || _isAppSync) &&
