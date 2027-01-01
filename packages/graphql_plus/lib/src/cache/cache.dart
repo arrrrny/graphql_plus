@@ -107,10 +107,11 @@ class GraphQLCache extends NormalizingDataProxy {
   /// TTL and size bookkeeping, keyed by normalized data id.
   ///
   /// An id absent from this map is an entity with no expiry and no size
-  /// accounting - which is the state of every cache that configures neither
-  /// [defaultTtl]/[typeTtl] nor [maxEntries]/[maxSizeBytes], so those caches
-  /// pay nothing: [_recordWrite] records nothing, and the sweep, the touch
-  /// and the limit enforcement are no-ops on an empty map.
+  /// accounting - which is the default state of every cache that configures
+  /// neither [defaultTtl]/[typeTtl] nor [maxEntries]/[maxSizeBytes] until
+  /// `setTtl` creates an entry for an id that is in the store, so those
+  /// caches pay nothing on writes: [_recordWrite] records nothing, and the
+  /// sweep, the touch and the limit enforcement are no-ops on an empty map.
   final Map<String, _CacheEntry> _entries = {};
 
   /// Per-entity TTL overrides written through [setTtl].
