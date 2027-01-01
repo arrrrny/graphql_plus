@@ -7,7 +7,9 @@ class GraphQLProvider extends StatefulWidget {
     Key? key,
     this.client,
     this.child,
-  }) : super(key: key);
+  })  : assert(client != null),
+        assert(child != null),
+        super(key: key);
 
   final ValueNotifier<GraphQLClient>? client;
   final Widget? child;
@@ -27,6 +29,15 @@ class _GraphQLProviderState extends State<GraphQLProvider> {
     super.initState();
 
     widget.client!.addListener(didValueChange);
+  }
+
+  @override
+  void didUpdateWidget(GraphQLProvider oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.client != widget.client) {
+      oldWidget.client?.removeListener(didValueChange);
+      widget.client?.addListener(didValueChange);
+    }
   }
 
   @override
