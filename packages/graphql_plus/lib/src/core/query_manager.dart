@@ -728,7 +728,12 @@ class QueryManager {
     ObservableQuery<Object?> query,
     Map<String, dynamic>? cachedData,
   ) async {
-    if (cachedData == null || query.latestResult == null) return false;
+    if (query.latestResult == null) return false;
+    // The cache read is null but the query had data (evicted, invalidated, or
+    // expired): that IS a change, so the watcher must be rebroadcast a null.
+    // Once latestResult.data is null too, return false to avoid emitting null
+    // repeatedly on subsequent rebroadcasts.
+    if (cachedData == null) return query.latestResult!.data != null;
     if (alwaysRebroadcast) return true;
 
     final isEqual = await gqlAsyncDeepEquals(
