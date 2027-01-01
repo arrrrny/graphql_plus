@@ -323,6 +323,12 @@ class SocketClient {
   bool _connectionWasLost = false;
   bool _wasDisposed = false;
 
+  /// True while [onConnectionLost] is tearing the connection down. Concurrent
+  /// triggers during that window return immediately so the teardown (socket
+  /// close, initializers reset, reconnect timer, [SocketClientConfig.
+  /// onConnectionLost] callback) runs exactly once.
+  bool _handlingConnectionLost = false;
+
   Timer? _reconnectTimer;
   Timer? _pingTimer;
 
@@ -434,6 +440,11 @@ class SocketClient {
   ///
   /// If this instance is disposed, this method does nothing.
   Future<SocketClient> _connect() async {
+    if (_connectionStateController.isClosed || _wasDisposed) {
+      // Disposed before the payload was even built: do not work.
+      return this;
+    }
+
     final InitOperation initOperation = await config.initOperation;
 
     if (_connectionStateController.isClosed || _wasDisposed) {
@@ -450,6 +461,14 @@ class SocketClient {
         uri: Uri.parse(url),
         protocols: _wireProtocols,
       );
+
+      if (_connectionStateController.isClosed || _wasDisposed) {
+        // Disposed while the connection was opening: close the fresh socket
+        // instead of leaving it open or feeding it to a closed controller.
+        await connection.sink.close();
+        return this;
+      }
+
       socketChannel = connection.forGraphQL();
 
       if (_isAppSync || protocol == GraphQLProtocol.graphqlTransportWs) {
@@ -461,10 +480,22 @@ class SocketClient {
       print('Initialising connection');
       _write(initOperation);
       if (protocol == GraphQLProtocol.graphqlTransportWs) {
-        // wait for ack
+        // wait for ack (or a rejected handshake)
         // this blocks to prevent ping from being called before ack is recieved
-        await _messages.firstWhere(
-            (message) => message.type == MessageTypes.connectionAck);
+        final handshakeFuture = _messages.firstWhere(
+          (message) =>
+              message.type == MessageTypes.connectionAck ||
+              message.type == MessageTypes.connectionError,
+        );
+        final handshake = config.queryAndMutationTimeout == null
+            ? await handshakeFuture
+            : await handshakeFuture.timeout(config.queryAndMutationTimeout!);
+        if (handshake.type == MessageTypes.connectionError) {
+          throw Exception(
+            'graphql-transport-ws handshake rejected: '
+            '${json.encode(handshake.toJson())}',
+          );
+        }
         _connectionStateController.add(SocketConnectionState.connected);
       } else if (_isAppSync) {
         // AppSync ignores everything sent before connection_ack, so the
@@ -473,11 +504,14 @@ class SocketClient {
         // connection_error followed by a server-side close — surface it so
         // onConnectionLost schedules a reconnect with freshly-resolved
         // authorization.
-        final firstHandshakeMessage = await _messages.firstWhere(
+        final handshakeFuture = _messages.firstWhere(
           (message) =>
               message.type == MessageTypes.connectionAck ||
               message.type == MessageTypes.connectionError,
         );
+        final firstHandshakeMessage = config.queryAndMutationTimeout == null
+            ? await handshakeFuture
+            : await handshakeFuture.timeout(config.queryAndMutationTimeout!);
         if (firstHandshakeMessage.type == MessageTypes.connectionError) {
           throw Exception(
             'AppSync realtime handshake rejected: '
@@ -546,49 +580,71 @@ class SocketClient {
   }
 
   void onConnectionLost([Object? e]) async {
-    var code = socketChannel?.closeCode;
-    var reason = socketChannel?.closeReason;
+    if (_handlingConnectionLost) return;
+    _handlingConnectionLost = true;
+    try {
+      var code = socketChannel?.closeCode;
+      var reason = socketChannel?.closeReason;
 
-    await _closeSocketChannel();
-    if (e != null) {
-      print('There was an error causing connection lost: $e');
+      try {
+        await _closeSocketChannel();
+      } catch (err) {
+        // A close that fails (e.g. the socket was already torn down by a
+        // concurrent path) must not abort the rest of the teardown.
+        print('Error closing the socket channel during connection lost: $err');
+      }
+      if (e != null) {
+        print('There was an error causing connection lost: $e');
+      }
+      print('Disconnected from websocket.');
+      _reconnectTimer?.cancel();
+      _pingTimer?.cancel();
+      _pongDeadline?.cancel();
+      _pongDeadline = null;
+      _keepAliveSubscription?.cancel();
+      _keepAliveTimer?.cancel();
+      _keepAliveTimer = null;
+      _messageSubscription?.cancel();
+
+      //TODO: do we really need this check here because few lines bellow there is another check
+      if (_connectionStateController.isClosed || _wasDisposed) {
+        return;
+      }
+
+      _connectionWasLost = true;
+      _subscriptionInitializers.values
+          .forEach((s) => s.hasBeenTriggered = false);
+
+      if (_isReconnectionPaused ||
+          !config.autoReconnect ||
+          _connectionStateController.isClosed ||
+          _wasDisposed) {
+        return;
+      }
+
+      var duration = config.delayBetweenReconnectionAttempts ?? Duration.zero;
+      if (config.onConnectionLost != null) {
+        duration = (await config.onConnectionLost!(code, reason)) ?? duration;
+        // Re-check after the async callback: dispose (or a pause/autoReconnect
+        // flip) during the callback must not arm a reconnect against a dead
+        // client.
+        if (_connectionStateController.isClosed ||
+            _wasDisposed ||
+            _isReconnectionPaused ||
+            !config.autoReconnect) {
+          return;
+        }
+      }
+
+      _reconnectTimer = Timer(
+        duration,
+        () async {
+          _connect();
+        },
+      );
+    } finally {
+      _handlingConnectionLost = false;
     }
-    print('Disconnected from websocket.');
-    _reconnectTimer?.cancel();
-    _pingTimer?.cancel();
-    _pongDeadline?.cancel();
-    _pongDeadline = null;
-    _keepAliveSubscription?.cancel();
-    _keepAliveTimer?.cancel();
-    _keepAliveTimer = null;
-    _messageSubscription?.cancel();
-
-    //TODO: do we really need this check here because few lines bellow there is another check
-    if (_connectionStateController.isClosed || _wasDisposed) {
-      return;
-    }
-
-    _connectionWasLost = true;
-    _subscriptionInitializers.values.forEach((s) => s.hasBeenTriggered = false);
-
-    if (_isReconnectionPaused ||
-        !config.autoReconnect ||
-        _connectionStateController.isClosed ||
-        _wasDisposed) {
-      return;
-    }
-
-    var duration = config.delayBetweenReconnectionAttempts ?? Duration.zero;
-    if (config.onConnectionLost != null) {
-      duration = (await config.onConnectionLost!(code, reason)) ?? duration;
-    }
-
-    _reconnectTimer = Timer(
-      duration,
-      () async {
-        _connect();
-      },
-    );
   }
 
   /// Sends a keepalive ping every [SocketClientConfig.inactivityTimeout] and
