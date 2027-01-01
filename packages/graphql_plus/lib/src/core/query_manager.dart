@@ -89,6 +89,19 @@ class QueryManager {
     return observableQuery;
   }
 
+  /// Subscribes to [options], streaming one [QueryResult] per response.
+  ///
+  /// When [SubscriptionOptions.cancellationToken] is set, the token is carried
+  /// in the request context ([CancellationContextEntry]) so links can abort the
+  /// underlying operation. A token that is already cancelled terminates the
+  /// stream immediately with a `CancelledException` [QueryResult] without
+  /// calling [Link.request]; cancelling it mid-flight cancels the upstream link
+  /// subscription and terminates the stream with a single `CancelledException`
+  /// [QueryResult]. Cancelling the returned subscription tears down both the
+  /// upstream link subscription and the token listener.
+  ///
+  /// **Note:** [SubscriptionOptions.queryRequestTimeout] is not applied to
+  /// long-lived subscription streams.
   Stream<QueryResult<TParsed>> subscribe<TParsed>(
       SubscriptionOptions<TParsed> options) async* {
     assert(
@@ -96,6 +109,18 @@ class QueryManager {
       "Cannot subscribe with FetchPolicy.cacheOnly: $options",
     );
     final request = options.asRequest;
+    final cancellationToken = options.cancellationToken;
+
+    // A token that is already cancelled terminates the stream before any
+    // eager result or network call.
+    if (cancellationToken != null && cancellationToken.isCancelled) {
+      yield _wrapFailure(
+        options,
+        const CancelledException('Operation was cancelled'),
+        StackTrace.current,
+      );
+      return;
+    }
 
     // Add optimistic or cache-based result to the stream if any
     if (options.optimisticResult != null) {
@@ -118,9 +143,20 @@ class QueryManager {
       }
     }
 
+    // The network leg carries the token in its context so links can abort;
+    // the original [request] is kept for the eager cache reads above and for
+    // the cache writes.
+    var networkRequest = request;
+    if (cancellationToken != null) {
+      networkRequest = request.updateContextEntry<CancellationContextEntry>(
+        (entry) => CancellationContextEntry(cancellationToken),
+      );
+    }
+
+    StreamController<QueryResult<TParsed>>? controller;
     try {
-      yield* link
-          .request(request)
+      Stream<QueryResult<TParsed>> mapped = link
+          .request(networkRequest)
           .map((response) {
             QueryResult<TParsed>? queryResult;
             bool rereadFromCache = false;
@@ -168,7 +204,67 @@ class QueryManager {
             maybeRebroadcastQueriesAsync();
             return queryResult;
           });
+
+      if (cancellationToken == null) {
+        yield* mapped;
+        return;
+      }
+
+      // Cancellation wiring: when the token fires, cancel the upstream link
+      // subscription and terminate the stream with a single CancelledException;
+      // on upstream completion (or consumer cancellation) release both.
+      final streamController = StreamController<QueryResult<TParsed>>();
+      controller = streamController;
+      StreamSubscription<QueryResult<TParsed>>? upstreamSubscription;
+      StreamSubscription<void>? cancellationSubscription;
+
+      void cancelUpstreamAndTerminate() {
+        upstreamSubscription?.cancel();
+        upstreamSubscription = null;
+        if (!streamController.isClosed) {
+          streamController.add(_wrapFailure(
+            options,
+            const CancelledException('Operation was cancelled'),
+            StackTrace.current,
+          ));
+          streamController.close();
+        }
+      }
+
+      cancellationSubscription = cancellationToken.onCancel.listen((_) {
+        cancelUpstreamAndTerminate();
+      });
+
+      upstreamSubscription = mapped.listen(
+        streamController.add,
+        onError: (Object error, StackTrace stackTrace) {
+          if (!streamController.isClosed) {
+            streamController.add(_wrapFailure(options, error, stackTrace));
+          }
+        },
+        onDone: () {
+          cancellationSubscription?.cancel();
+          if (!streamController.isClosed) streamController.close();
+        },
+      );
+
+      // the token may have been cancelled while the generator was suspended
+      // at an eager yield, before this listener was registered: catch it here
+      // (upstream is attached above so it is torn down too)
+      if (cancellationToken.isCancelled) {
+        cancelUpstreamAndTerminate();
+      }
+
+      // consumer cancellation: tear down the upstream link and the token
+      // listener so nothing outlives the subscription
+      streamController.onCancel = () async {
+        await upstreamSubscription?.cancel();
+        await cancellationSubscription?.cancel();
+      };
+
+      yield* streamController.stream;
     } catch (ex, trace) {
+      controller?.close();
       yield* Stream.fromIterable([
         _wrapFailure(
           options,
