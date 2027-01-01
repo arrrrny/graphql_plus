@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:gql/language.dart';
 import 'package:graphql_plus/graphql_plus.dart';
 import 'package:mockito/mockito.dart';
@@ -208,6 +210,119 @@ void main() {
       expect(token.isCancelled, isTrue);
 
       token.dispose();
+    });
+
+    test(
+        'subscribe with a pre-cancelled token emits CancelledException without linking',
+        () async {
+      final cancellationToken = CancellationToken();
+      cancellationToken.cancel();
+
+      when(link.request(any)).thenAnswer(
+        (_) => Stream.value(
+          Response(data: <String, dynamic>{'test': 'data'}, response: {}),
+        ),
+      );
+
+      final results = await client
+          .subscribe(
+            SubscriptionOptions(
+              document: parseString('subscription { test }'),
+              fetchPolicy: FetchPolicy.networkOnly,
+              cancellationToken: cancellationToken,
+            ),
+          )
+          .toList();
+
+      expect(results, hasLength(1));
+      expect(results.single.hasException, isTrue);
+      expect(results.single.exception, isA<OperationException>());
+      expect(
+          results.single.exception!.linkException, isA<CancelledException>());
+      // the pre-cancelled short-circuit must never reach the link
+      verifyNever(link.request(any));
+      cancellationToken.dispose();
+    });
+
+    test(
+        'subscribe cancelled in-flight emits CancelledException and cancels upstream',
+        () async {
+      final cancellationToken = CancellationToken();
+      final controller = StreamController<Response>();
+      when(link.request(any)).thenAnswer((_) => controller.stream);
+
+      final results = <QueryResult>[];
+      final done = Completer<void>();
+      final subscription = client
+          .subscribe(
+        SubscriptionOptions(
+          document: parseString('subscription { test }'),
+          fetchPolicy: FetchPolicy.networkOnly,
+          cancellationToken: cancellationToken,
+        ),
+      )
+          .listen(
+        results.add,
+        onDone: () {
+          if (!done.isCompleted) done.complete();
+        },
+      );
+
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(controller.hasListener, isTrue); // upstream live before cancel
+
+      cancellationToken.cancel();
+
+      await done.future.timeout(
+        const Duration(seconds: 5),
+        onTimeout: () => throw StateError(
+          'subscribe stream did not close after the token was cancelled',
+        ),
+      );
+
+      expect(results, hasLength(1));
+      expect(results.single.hasException, isTrue);
+      expect(results.single.exception, isA<OperationException>());
+      expect(
+          results.single.exception!.linkException, isA<CancelledException>());
+      // the upstream link subscription is torn down on cancellation
+      expect(controller.hasListener, isFalse);
+      await subscription.cancel();
+      cancellationToken.dispose();
+    });
+
+    test('consumer cancelling the subscription cancels the upstream link',
+        () async {
+      final cancellationToken = CancellationToken();
+      final controller = StreamController<Response>();
+      when(link.request(any)).thenAnswer((_) => controller.stream);
+
+      final results = <QueryResult>[];
+      final subscription = client
+          .subscribe(
+            SubscriptionOptions(
+              document: parseString('subscription { test }'),
+              fetchPolicy: FetchPolicy.networkOnly,
+              cancellationToken: cancellationToken,
+            ),
+          )
+          .listen(results.add);
+
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(controller.hasListener, isTrue);
+
+      await subscription.cancel();
+
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      // consumer cancel tears down the upstream link subscription
+      expect(controller.hasListener, isFalse);
+
+      // a later token fire must not emit into the closed stream
+      cancellationToken.cancel();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(results, isEmpty);
+
+      cancellationToken.dispose();
     });
   });
 }
