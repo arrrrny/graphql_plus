@@ -189,6 +189,61 @@ void main() {
 
       expect(cache.store.toMap(), isEmpty);
     });
+
+    test('setTtl expires an entity cached before any TTL was configured', () {
+      final clock = _FakeClock();
+      final cache = GraphQLCache(
+        store: InMemoryStore(),
+        clock: clock.call,
+      );
+
+      // no defaultTtl, typeTtl, maxEntries or maxSizeBytes is configured, so
+      // the entity has no bookkeeping until setTtl creates it
+      cache.writeNormalized('User:1', {'name': 'Ada'});
+      expect(cache.readNormalized('User:1'), {'name': 'Ada'});
+
+      cache.setTtl('User:1', const Duration(seconds: 5));
+      clock.advance(const Duration(seconds: 6));
+
+      expect(cache.readNormalized('User:1'), isNull);
+    });
+
+    test('setTtl(null) clears the override and keeps the entity alive', () {
+      final clock = _FakeClock();
+      final cache = GraphQLCache(
+        store: InMemoryStore(),
+        clock: clock.call,
+      );
+
+      cache.writeNormalized('User:1', {'name': 'Ada'});
+      cache.setTtl('User:1', const Duration(seconds: 5));
+      clock.advance(const Duration(seconds: 3));
+      // a null ttl removes the override, so the entity never expires
+      cache.setTtl('User:1', null);
+
+      clock.advance(const Duration(seconds: 4));
+      expect(cache.readNormalized('User:1'), {'name': 'Ada'});
+    });
+
+    test(
+        'setTtl on an absent key leaves it uncached but applies when written later',
+        () {
+      final clock = _FakeClock();
+      final cache = GraphQLCache(
+        store: InMemoryStore(),
+        clock: clock.call,
+      );
+
+      // no bogus entry and no store write for the absent key
+      cache.setTtl('Missing:1', const Duration(seconds: 5));
+      expect(cache.readNormalized('Missing:1'), isNull);
+      expect(cache.store.toMap().containsKey('Missing:1'), isFalse);
+
+      // the override still applies to a later write under the same id
+      cache.writeNormalized('Missing:1', {'name': 'Ada'});
+      clock.advance(const Duration(seconds: 6));
+      expect(cache.readNormalized('Missing:1'), isNull);
+    });
   });
 
   group('GraphQLCache manual invalidation and eviction', () {
