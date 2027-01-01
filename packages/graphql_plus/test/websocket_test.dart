@@ -1907,4 +1907,148 @@ Future<void> main() async {
       );
     });
   });
+
+  group('WebSocket handshake timeout and onConnectionLost hardening (#99)', () {
+    test(
+        'an unanswered connection_init times out and tears the connection down',
+        () async {
+      // A server that accepts the upgrade and never answers connection_init.
+      // Before the fix the transport-ws handshake awaited the ack forever and
+      // the state stayed in `handshake`; after the fix the
+      // queryAndMutationTimeout fires and onConnectionLost tears the socket
+      // down (notConnected after the handshake) instead of hanging.
+      final server = await startServer(
+        onMessage: (WebSocket socket, dynamic data) {
+          // Intentionally silent: never answers connection_init.
+        },
+      );
+      addTearDown(() => server.close(force: true));
+
+      final client = SocketClient(
+        'ws://127.0.0.1:${server.port}',
+        protocol: GraphQLProtocol.graphqlTransportWs,
+        config: SocketClientConfig(
+          autoReconnect: false,
+          queryAndMutationTimeout: const Duration(milliseconds: 400),
+          initialPayload: {'protocol': 'graphql-transport-ws'},
+        ),
+      );
+      addTearDown(client.dispose);
+
+      final states = <SocketConnectionState>[];
+      final sub = client.connectionState.listen(states.add);
+      addTearDown(sub.cancel);
+
+      await waitForCondition(
+        () =>
+            states.contains(SocketConnectionState.handshake) &&
+            states
+                .sublist(states.indexOf(SocketConnectionState.handshake))
+                .contains(SocketConnectionState.notConnected),
+        message: 'the handshake should time out and tear down '
+            '(notConnected after the handshake) instead of hanging',
+        timeout: const Duration(seconds: 5),
+      );
+    });
+
+    test(
+        'dispose during an async onConnectionLost arms no reconnect and '
+        're-runs no init', () async {
+      final server = await startServer(
+        onMessage: (WebSocket socket, dynamic data) {},
+      );
+      addTearDown(() => server.close(force: true));
+
+      var initEvaluations = 0;
+      var callbackCalls = 0;
+      final callbackEntered = Completer<void>();
+      final releaseCallback = Completer<Duration?>();
+      var disposed = false;
+
+      final client = SocketClient(
+        'ws://127.0.0.1:${server.port}',
+        protocol: GraphQLProtocol.graphqlWs,
+        config: SocketClientConfig(
+          autoReconnect: true,
+          delayBetweenReconnectionAttempts: const Duration(milliseconds: 50),
+          initialPayload: () {
+            // Each config.initOperation evaluation with a Function payload
+            // runs this exactly once, so this counts initOperation evaluations.
+            initEvaluations++;
+            return {'protocol': 'graphql-ws'};
+          },
+          onConnectionLost: (code, reason) async {
+            callbackCalls++;
+            if (!callbackEntered.isCompleted) callbackEntered.complete();
+            return releaseCallback.future;
+          },
+        ),
+      );
+      // Dispose once, from the test while the callback is pending; the guard
+      // keeps the teardown from disposing twice if the test fails early.
+      addTearDown(() async {
+        if (!disposed) await client.dispose();
+      });
+
+      await client.connectionState
+          .where((state) => state == SocketConnectionState.connected)
+          .first;
+
+      // Start the teardown, then dispose while its onConnectionLost callback
+      // is still pending on the completer.
+      client.onConnectionLost();
+      await callbackEntered.future;
+      await client.dispose();
+      disposed = true;
+      releaseCallback.complete(const Duration(milliseconds: 50));
+
+      // Give a wrongly-armed reconnect timer time to fire and re-run init.
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+
+      expect(callbackCalls, 1,
+          reason: 'the onConnectionLost callback must run once');
+      expect(initEvaluations, 1,
+          reason: 'dispose must prevent a reconnect that re-evaluates '
+              'initOperation and arms no reconnect timer');
+    });
+
+    test(
+        'concurrent onConnectionLost triggers run the teardown and callback '
+        'once', () async {
+      final server = await startServer(
+        onMessage: (WebSocket socket, dynamic data) {},
+      );
+      addTearDown(() => server.close(force: true));
+
+      var callbackCalls = 0;
+      final client = SocketClient(
+        'ws://127.0.0.1:${server.port}',
+        protocol: GraphQLProtocol.graphqlWs,
+        config: SocketClientConfig(
+          autoReconnect: true,
+          delayBetweenReconnectionAttempts: const Duration(seconds: 30),
+          initialPayload: {'protocol': 'graphql-ws'},
+          onConnectionLost: (code, reason) async {
+            callbackCalls++;
+            return Duration.zero;
+          },
+        ),
+      );
+      addTearDown(client.dispose);
+
+      await client.connectionState
+          .where((state) => state == SocketConnectionState.connected)
+          .first;
+
+      // Two teardown triggers at once: only the first may run the teardown and
+      // the onConnectionLost callback; the second must be a no-op.
+      client.onConnectionLost();
+      client.onConnectionLost();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+
+      expect(callbackCalls, 1,
+          reason:
+              'concurrent onConnectionLost triggers must run the callback once');
+    });
+  });
 }
