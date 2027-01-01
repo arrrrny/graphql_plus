@@ -97,4 +97,153 @@ void main() {
       },
     );
   });
+
+  group('shared Request with distinct TParsed (issue #83)', () {
+    const String getValueQuery = 'query GetValue { value }';
+
+    test(
+        'eager: two watchQuery on one Request with <String>/<int> resolve without TypeError, each with its own parserFn',
+        () async {
+      final doc = parseString(getValueQuery);
+      when(link.request(any)).thenAnswer(
+        (_) => Stream.fromIterable([
+          Response(data: <String, dynamic>{'value': 42}, response: {}),
+        ]),
+      );
+
+      // <String> watcher first: registers the Request and populates the cache
+      // with the raw data, and holds a QueryResult<String> for that Request.
+      final stringObs = client.watchQuery<String>(
+        WatchQueryOptions<String>(
+          document: doc,
+          parserFn: (data) => (data['value'] as num).toString(),
+          fetchResults: true,
+          eagerlyFetchResults: false,
+        ),
+      );
+      final stringResult = await stringObs.stream
+          .firstWhere((r) => !r.isLoading && !r.hasException)
+          .timeout(const Duration(seconds: 5));
+      expect(stringResult.parsedData, '42');
+
+      // <int> watcher on the SAME Request (same parsed document). Its eager
+      // cache reuse must not throw a TypeError and must re-parse the cached
+      // raw data with its OWN parserFn -> 42 (int) sourced from the cache,
+      // not the <String> parserFn and not a silent network re-fetch.
+      final intObs = client.watchQuery<int>(
+        WatchQueryOptions<int>(
+          document: doc,
+          parserFn: (data) => data['value'] as int,
+          fetchResults: true,
+          eagerlyFetchResults: false,
+        ),
+      );
+      final intResult = await intObs.stream
+          .firstWhere((r) => !r.isLoading && !r.hasException)
+          .timeout(const Duration(seconds: 5));
+      expect(intResult.source, QueryResultSource.cache,
+          reason:
+              'eager cache reuse re-parsed with the int parserFn; before the '
+              'fix the unchecked cast to QueryResult<int> throws and the first '
+              'clean result is the network re-fetch (source network)');
+      expect(intResult.parsedData, 42);
+      expect(intResult.hasException, isFalse);
+
+      await stringObs.close();
+      await intObs.close();
+    });
+
+    test(
+        'rebroadcast: a cache write gives each watcher its own TParsed/parserFn',
+        () async {
+      final doc = parseString(getValueQuery);
+      when(link.request(any)).thenAnswer(
+        (_) => Stream.fromIterable([
+          Response(data: <String, dynamic>{'value': 42}, response: {}),
+        ]),
+      );
+
+      // networkOnly for the initial resolve so the eager cache-reuse path is
+      // out of the way; the REBROADCAST path (writeQuery) is what is under test.
+      final stringObs = client.watchQuery<String>(
+        WatchQueryOptions<String>(
+          document: doc,
+          parserFn: (data) => (data['value'] as num).toString(),
+          fetchResults: true,
+          eagerlyFetchResults: false,
+          fetchPolicy: FetchPolicy.networkOnly,
+        ),
+      );
+      final intObs = client.watchQuery<int>(
+        WatchQueryOptions<int>(
+          document: doc,
+          parserFn: (data) => data['value'] as int,
+          fetchResults: true,
+          eagerlyFetchResults: false,
+          fetchPolicy: FetchPolicy.networkOnly,
+        ),
+      );
+
+      // Collect every concrete emission per watcher. An automatic rebroadcast
+      // can fire before the explicit writeQuery rebroadcast, so wait for the
+      // post-write value instead of assuming an emission index.
+      final stringEmissions = <QueryResult<String>>[];
+      final intEmissions = <QueryResult<int>>[];
+      final stringSub = stringObs.stream.listen((r) {
+        if (!r.isLoading && !r.hasException) stringEmissions.add(r);
+      });
+      final intSub = intObs.stream.listen((r) {
+        if (!r.isLoading && !r.hasException) intEmissions.add(r);
+      });
+
+      Future<void> until(bool Function() cond, String what) async {
+        final deadline = DateTime.now().add(const Duration(seconds: 5));
+        while (!cond()) {
+          if (DateTime.now().isAfter(deadline)) {
+            fail('Timed out waiting for $what. '
+                'string=${stringEmissions.map((e) => e.parsedData).toList()} '
+                'int=${intEmissions.map((e) => e.parsedData).toList()}');
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+      }
+
+      await until(
+        () => stringEmissions.isNotEmpty && intEmissions.isNotEmpty,
+        'initial results',
+      );
+      expect(stringEmissions.first.parsedData, '42');
+      expect(intEmissions.first.parsedData, 42);
+
+      // update the shared cache and broadcast -> maybeRebroadcastQueriesAsync
+      client.writeQuery(
+        stringObs.options.asRequest,
+        data: <String, dynamic>{'value': 99},
+      );
+
+      // Each watcher must receive a rebroadcast carrying the new data parsed
+      // with its OWN parserFn: <String> -> '99' (String), <int> -> 99 (int).
+      // Before the fix the second watcher is handed the first watcher's cached
+      // QueryResult (built with the <String> parserFn, yielding '99' as a
+      // String) or a stale value, never 99 as an int.
+      await until(
+        () =>
+            stringEmissions.any((e) => e.parsedData == '99') &&
+            intEmissions.any((e) => e.parsedData == 99 && e.parsedData is int),
+        'rebroadcast to 99 with each parserFn',
+      );
+
+      final stringRe = stringEmissions.lastWhere((e) => e.parsedData == '99');
+      final intRe = intEmissions
+          .lastWhere((e) => e.parsedData == 99 && e.parsedData is int);
+      expect(stringRe.parsedData, '99');
+      expect(intRe.parsedData, 99);
+      expect(intRe.parsedData, isA<int>());
+
+      await stringSub.cancel();
+      await intSub.cancel();
+      await stringObs.close();
+      await intObs.close();
+    });
+  });
 }

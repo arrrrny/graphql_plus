@@ -552,7 +552,13 @@ class QueryManager {
   QueryResult<TParsed>? _getQueryResultByRequest<TParsed>(Request request) {
     for (final query in queries.values) {
       if (query.options.asRequest == request) {
-        return query.latestResult as QueryResult<TParsed>?;
+        // Only reuse a cached result whose TParsed matches this request. A
+        // QueryResult<Other> here would throw on the unchecked cast and leak
+        // the first query's parserFn to this watcher (issue #83).
+        final latest = query.latestResult;
+        if (latest is QueryResult<TParsed>) {
+          return latest;
+        }
       }
     }
     return null;
@@ -673,7 +679,11 @@ class QueryManager {
 
     // If two ObservableQueries are backed by the same [Request], we only need
     // to [readQuery] for it once.
-    final Map<Request, QueryResult<Object?>> diffQueryResultCache = {};
+    // Cache the RAW cached data per Request, not a QueryResult: a single
+    // QueryResult carries the first query's options/parserFn, so reusing it for
+    // another watcher on the same Request would leak the wrong TParsed (issue
+    // #83). Each query gets a fresh QueryResult built with its own options.
+    final Map<Request, Map<String, dynamic>?> diffQueryResultCache = {};
     final Map<Request, bool> ignoreQueryResults = {};
 
     final List<ObservableQuery<Object?>> queriesSnapshot =
@@ -681,16 +691,22 @@ class QueryManager {
 
     for (final query in queriesSnapshot) {
       final Request request = query.options.asRequest;
-      final cachedQueryResult = diffQueryResultCache[request];
+      final cachedData = diffQueryResultCache[request];
       if (query == exclude || !query.isRebroadcastSafe) {
         continue;
       }
-      if (cachedQueryResult != null) {
-        // We've already done the diff and denormalized, emit to the observable
+      if (cachedData != null) {
+        // Reuse the cached raw data but rebuild a QueryResult for THIS query so
+        // it carries this query's own options/parserFn.
+        final queryResult = QueryResult(
+          data: cachedData,
+          options: query.options,
+          source: QueryResultSource.cache,
+        );
         addQueryResult(
           request,
           query.queryId,
-          cachedQueryResult,
+          queryResult,
           fromRebroadcast: true,
         );
       } else if (ignoreQueryResults.containsKey(request)) {
@@ -698,18 +714,18 @@ class QueryManager {
         continue;
       } else {
         // We haven't seen this one yet, denormalize from cache and diff
-        final cachedData = cache.readQuery(
+        final data = cache.readQuery(
           query.options.asRequest,
           optimistic: query.options.policies.mergeOptimisticData,
         );
-        if (await _cachedDataHasChangedForAsync(query, cachedData)) {
+        if (await _cachedDataHasChangedForAsync(query, data)) {
           // The data has changed
+          diffQueryResultCache[request] = data;
           final queryResult = QueryResult(
-            data: cachedData,
+            data: data,
             options: query.options,
             source: QueryResultSource.cache,
           );
-          diffQueryResultCache[request] = queryResult;
           addQueryResult(
             request,
             query.queryId,
