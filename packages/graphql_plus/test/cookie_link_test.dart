@@ -7,8 +7,9 @@ import 'package:test/test.dart';
 
 /// One scripted HTTP reply: the `Set-Cookie` headers the server sends with it.
 class _Reply {
-  const _Reply({this.setCookies = const []});
+  const _Reply({this.statusCode = 200, this.setCookies = const []});
 
+  final int statusCode;
   final List<String> setCookies;
 }
 
@@ -31,7 +32,7 @@ class _CookieServer {
       final index = seenCookie.length - 1 < replies.length
           ? seenCookie.length - 1
           : replies.length - 1;
-      request.response.statusCode = 200;
+      request.response.statusCode = replies[index].statusCode;
       request.response.headers.contentType = ContentType.json;
       for (final cookie in replies[index].setCookies) {
         request.response.headers.add('set-cookie', cookie);
@@ -322,6 +323,37 @@ void main() {
 
       expect(server.seenCookie[1], 'session=abc');
       expect(server.seenCookie[2], isNull);
+    });
+
+    test('a 401 Set-Cookie clears the session before the next request',
+        () async {
+      // The deletion arrives on a non-2xx response, which HttpLink surfaces as
+      // HttpLinkServerException; the Set-Cookie on that error must still be
+      // recorded before the rethrow, or the cleared session leaks on the next
+      // request (issue #102).
+      final server = _CookieServer([
+        _Reply(statusCode: 200, setCookies: ['session=abc; Path=/']),
+        _Reply(statusCode: 401, setCookies: ['session=; Max-Age=0; Path=/']),
+        _Reply(),
+      ]);
+      await server.start();
+      addTearDown(server.stop);
+
+      final link = Link.from([
+        CookieLink(uri: Uri.parse(server.url)),
+        HttpLink(server.url),
+      ]);
+
+      await link.request(_viewerRequest()).first; // 200: stores session=abc
+      await expectLater(
+        link.request(_viewerRequest()).first, // 401: rethrows, but must clear
+        throwsA(isA<HttpLinkServerException>()),
+      );
+      await link.request(_viewerRequest()).first; // 200: must not send session
+
+      expect(server.seenCookie[0], isNull);
+      expect(server.seenCookie[1], 'session=abc');
+      expect(server.seenCookie[2], isNull); // cleared by the 401 Set-Cookie
     });
 
     test('does not send a Secure cookie over http', () async {
