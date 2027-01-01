@@ -1,7 +1,6 @@
 import 'package:gql/ast.dart';
 import 'package:gql/language.dart';
 import 'package:graphql_plus/graphql_plus.dart';
-import 'package:mockito/mockito.dart';
 import 'package:test/test.dart';
 
 import './helpers.dart';
@@ -56,7 +55,8 @@ void main() {
 
       test('DefaultPolicies.copyWith preserves omitted policies', () {
         final defaults = DefaultPolicies(
-          query: Policies(fetch: FetchPolicy.networkOnly, error: ErrorPolicy.all),
+          query:
+              Policies(fetch: FetchPolicy.networkOnly, error: ErrorPolicy.all),
         );
         final copy = defaults.copyWith(
           mutate: Policies(fetch: FetchPolicy.cacheOnly),

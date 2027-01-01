@@ -141,6 +141,8 @@ class QueryOptions<TParsed extends Object?> extends BaseOptions<TParsed> {
         context: context,
         parserFn: parserFn,
         queryRequestTimeout: queryRequestTimeout,
+        onComplete: onComplete,
+        onError: onError,
         cancellationToken: cancellationToken,
       );
 }

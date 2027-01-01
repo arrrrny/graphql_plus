@@ -36,13 +36,16 @@ AsyncDeepEqualsFn gqlAsyncDeepEquals =
     (dynamic a, dynamic b) async => gqlDeepEquals(a, b);
 
 class QueryManager {
+  /// Whether to deduplicate in-flight pollers for the same request.
+  final bool deduplicatePollers;
+
   QueryManager({
     required this.link,
     required this.cache,
     this.alwaysRebroadcast = false,
     DeepEqualsFn? deepEquals,
     AsyncDeepEqualsFn? asyncDeepEquals,
-    bool deduplicatePollers = false,
+    this.deduplicatePollers = false,
     this.requestTimeout = const Duration(seconds: 5),
   }) {
     scheduler = QueryScheduler(
