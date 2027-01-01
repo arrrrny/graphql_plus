@@ -2,12 +2,13 @@ import 'dart:async';
 
 import 'package:gql/language.dart' show parseString;
 import 'package:gql_exec/gql_exec.dart' show Context, Request, Response;
-import 'package:graphql_plus/graphql_plus.dart' show
-    GraphQLClient,
-    Operation,
-    QueryResult,
-    QueryResultSource,
-    WatchQueryOptions;
+import 'package:graphql_plus/graphql_plus.dart'
+    show
+        GraphQLClient,
+        Operation,
+        QueryResult,
+        QueryResultSource,
+        WatchQueryOptions;
 import 'package:graphql_plus/src/cache/cache.dart';
 import 'package:mockito/mockito.dart';
 import 'package:test/test.dart';
@@ -443,8 +444,7 @@ void main() {
     expect(events.where(_isRebroadcastNull), hasLength(1));
   });
 
-  test('a forced rebroadcast after the null does not duplicate it',
-      () async {
+  test('a forced rebroadcast after the null does not duplicate it', () async {
     final link = MockLink();
     final client = GraphQLClient(cache: getTestCache(), link: link);
     when(link.request(any)).thenAnswer(
