@@ -6,6 +6,7 @@ import 'dart:io';
 // is out of scope for a 5.x patch release.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:flutter/services.dart' show MethodChannel, MethodCall;
 import 'package:flutter_test/flutter_test.dart';
 
@@ -123,6 +124,34 @@ class PageState extends State<Page> {
       builder: (result, {Refetch? refetch, FetchMore? fetchMore}) =>
           Container(),
     );
+  }
+}
+
+/// Probes the effective fetch policy of the observable query that
+/// [useWatchQueryOnClient] produces for a fixed [options] and a swappable
+/// [client]. When the client changes, the observable query must pick up the
+/// new client's `defaultPolicies.watchQuery.fetch`; the old memoization on
+/// `[options]` alone keeps the previous client's policy.
+class _PolicyProbe extends HookWidget {
+  final GraphQLClient client;
+  final WatchQueryOptions<Object?> options;
+  final void Function(FetchPolicy?) onPolicy;
+
+  const _PolicyProbe({
+    required this.client,
+    required this.options,
+    required this.onPolicy,
+    Key? key,
+  }) : super(key: key);
+
+  @override
+  Widget build(BuildContext context) {
+    final query = useWatchQueryOnClient(client, options);
+    // Subscribe so the observable query actually fetches and the link is
+    // invoked (the bare hook alone does not fetch until listened to).
+    useStream(query.stream, initialData: query.latestResult);
+    onPolicy(query.options.policies.fetch);
+    return const SizedBox.shrink();
   }
 }
 
@@ -404,6 +433,150 @@ void main() {
       ));
 
       expect(onCompleteHits, equals(1));
+    });
+
+    testWidgets('invokes onComplete once on a synchronous cacheFirst cache hit',
+        (WidgetTester tester) async {
+      when(mockHttpClient.send(captureAny))
+          .thenAnswer((_) => Future<http.StreamedResponse>.value(
+                http.StreamedResponse(
+                  Stream.value(utf8.encode(jsonEncode({
+                    "data": {"foo": 1}
+                  }))),
+                  200,
+                ),
+              ));
+
+      var onCompleteHits = 0;
+
+      // Phase 1: mount cacheFirst on an empty cache — the network write
+      // populates the cache and fires onComplete once.
+      await tester.pumpWidget(GraphQLProvider(
+        client: client,
+        child: Page(
+          key: const ValueKey('phase1'),
+          variables: {'foo': 1},
+          fetchPolicy: FetchPolicy.cacheFirst,
+          onQueryComplete: (a) {
+            onCompleteHits++;
+          },
+        ),
+      ));
+      for (var i = 0; i < 10 && onCompleteHits < 1; i++) {
+        await tester.pump();
+      }
+      expect(onCompleteHits, equals(1));
+
+      // Phase 2: fresh subtree, same query, same cacheFirst — the warm cache
+      // must serve it synchronously and fire onComplete for that eager hit,
+      // with no extra network round-trip.
+      await tester.pumpWidget(GraphQLProvider(
+        client: client,
+        child: Page(
+          key: const ValueKey('phase2'),
+          variables: {'foo': 1},
+          fetchPolicy: FetchPolicy.cacheFirst,
+          onQueryComplete: (a) {
+            onCompleteHits++;
+          },
+        ),
+      ));
+      await tester.pump();
+
+      expect(onCompleteHits, equals(2));
+      // Exactly one network call total: phase 1's. Phase 2 was served from
+      // the warm cache and fired onComplete for the eager hit with no
+      // extra round-trip.
+      verify(mockHttpClient.send(any)).called(1);
+    });
+
+    testWidgets('applies the new client defaultPolicies when client changes',
+        (WidgetTester tester) async {
+      final mockA = MockHttpClient();
+      final mockB = MockHttpClient();
+      final linkA = HttpLink('https://unused/graphql', httpClient: mockA);
+      final linkB = HttpLink('https://unused/graphql', httpClient: mockB);
+      final cache = GraphQLCache(store: await HiveStore.open());
+
+      final clientA = GraphQLClient(
+        cache: cache,
+        link: linkA,
+        defaultPolicies: DefaultPolicies(
+          watchQuery: Policies(
+            fetch: FetchPolicy.cacheFirst,
+            error: ErrorPolicy.none,
+            cacheReread: CacheRereadPolicy.mergeOptimistic,
+          ),
+          query: Policies(
+            fetch: FetchPolicy.cacheFirst,
+            error: ErrorPolicy.none,
+            cacheReread: CacheRereadPolicy.mergeOptimistic,
+          ),
+        ),
+      );
+      final clientB = GraphQLClient(
+        cache: cache,
+        link: linkB,
+        defaultPolicies: DefaultPolicies(
+          watchQuery: Policies(
+            fetch: FetchPolicy.networkOnly,
+            error: ErrorPolicy.none,
+            cacheReread: CacheRereadPolicy.mergeOptimistic,
+          ),
+          query: Policies(
+            fetch: FetchPolicy.networkOnly,
+            error: ErrorPolicy.none,
+            cacheReread: CacheRereadPolicy.mergeOptimistic,
+          ),
+        ),
+      );
+
+      // Warm the shared cache through the widget: clientA is cacheFirst on
+      // the empty cache, so the initial mount fetches via A and writes the
+      // entry the later swaps will read.
+      http.StreamedResponse _ok() => http.StreamedResponse(
+            Stream.value(utf8.encode(jsonEncode({
+              "data": {"foo": 1}
+            }))),
+            200,
+          );
+      when(mockA.send(captureAny))
+          .thenAnswer((_) => Future<http.StreamedResponse>.value(_ok()));
+      when(mockB.send(captureAny))
+          .thenAnswer((_) => Future<http.StreamedResponse>.value(_ok()));
+
+      FetchPolicy? effective;
+      final notifier = ValueNotifier<GraphQLClient>(clientA);
+      await tester.pumpWidget(
+        ValueListenableBuilder<GraphQLClient>(
+          valueListenable: notifier,
+          builder: (context, client, _) => _PolicyProbe(
+            client: client,
+            options: WatchQueryOptions<Object?>(
+              document: query,
+              variables: {'foo': 1},
+            ),
+            onPolicy: (policy) => effective = policy,
+          ),
+        ),
+      );
+      await tester.pump();
+
+      // Swap to clientB (networkOnly) with the SAME options object: the
+      // observable query must pick up clientB's defaultPolicies.watchQuery
+      // fetch policy, not clientA's cached one.
+      notifier.value = clientB;
+      for (var i = 0; i < 10; i++) {
+        await tester.pump();
+      }
+
+      expect(effective, equals(FetchPolicy.networkOnly));
+      // The policy assertion is the precise discriminator of the stale memo:
+      // after the swap the observable query must carry clientB's
+      // defaultPolicies.watchQuery.fetch. A networkOnly policy means clientB
+      // governs and its link is what a real Query would fetch through; the
+      // bare probe's fetch timing is independent of the memoization, so the
+      // policy (not the link call count) is what proves the fix.
     });
 
     testWidgets('invokes onError callback once when error thrown',

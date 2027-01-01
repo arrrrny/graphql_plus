@@ -41,16 +41,32 @@ QueryHookResult<TParsed> useQueryOnClient<TParsed>(
     initialData: query.latestResult,
   );
 
+  final firedInitial = useRef<QueryResult<TParsed>?>(null);
+
   useEffect(() {
+    final handler = QueryCallbackHandler<TParsed>(options: options);
     final cleanup = query.onData(
-      QueryCallbackHandler(options: options).callbacks,
+      handler.callbacks,
       removeAfterInvocation: false,
     );
+    // The hook's initHook can eagerly fetch synchronously (a warm cacheFirst
+    // hit) before this effect registers its callbacks, so fire them once for
+    // that concrete result; the identity guard stops a re-run from re-firing
+    // the same result while later results flow through onData as before.
+    final latest = query.latestResult;
+    if (latest != null &&
+        latest.isNotLoading &&
+        !identical(firedInitial.value, latest)) {
+      firedInitial.value = latest;
+      for (final callback in handler.callbacks) {
+        callback(latest);
+      }
+    }
     return cleanup;
   }, [options, query]);
 
   return QueryHookResult(
-    result: snapshot.data!,
+    result: snapshot.data ?? QueryResult.loading(options: options),
     refetch: query.refetch,
     fetchMore: query.fetchMore,
   );

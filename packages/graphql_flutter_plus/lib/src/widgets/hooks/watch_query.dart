@@ -77,7 +77,7 @@ ObservableQuery<TParsed> useWatchQueryOnClient<TParsed>(
     final policies =
         client.defaultPolicies.watchQuery.withOverrides(options.policies);
     return options.copyWithPolicies(policies);
-  }, [options]);
+  }, [options, client]);
 
   return use(_WatchQueryHook(
     options: overwrittenOptions,
@@ -100,7 +100,7 @@ ObservableQuery<TParsed> useWatchMutationOnClient<TParsed>(
     final policies =
         client.defaultPolicies.watchMutation.withOverrides(options.policies);
     return options.copyWithPolicies(policies);
-  }, [options]);
+  }, [options, client]);
   return use(
     _WatchQueryHook(
       options: overwrittenOptions,
