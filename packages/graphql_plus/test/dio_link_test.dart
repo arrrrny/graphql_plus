@@ -353,7 +353,8 @@ void main() {
       await link.dispose();
     });
 
-    test('maps a dio timeout to a NetworkException carrying the DioException and uri',
+    test(
+        'maps a dio timeout to a NetworkException carrying the DioException and uri',
         () async {
       final server = await _Server(delay: const Duration(seconds: 2)).start();
       addTearDown(server.stop);
@@ -385,7 +386,8 @@ void main() {
       );
     });
 
-    test('maps a dio connection error to a NetworkException carrying the DioException and uri',
+    test(
+        'maps a dio connection error to a NetworkException carrying the DioException and uri',
         () async {
       final server = await _Server().start();
       final url = server.url;
@@ -412,7 +414,8 @@ void main() {
       );
     });
 
-    test('maps a dio bad certificate to a NetworkException carrying the DioException and uri',
+    test(
+        'maps a dio bad certificate to a NetworkException carrying the DioException and uri',
         () async {
       final target = 'https://bad-certificate.example/graphql';
       final client = dio.Dio()..httpClientAdapter = _BadCertificateAdapter();
