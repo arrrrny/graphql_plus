@@ -29,6 +29,7 @@ import 'package:gql_exec/gql_exec.dart';
 /// {@end-tool}
 class CancellationToken {
   bool _isCancelled = false;
+  bool _isDisposed = false;
   final _controller = StreamController<void>.broadcast();
 
   /// Whether this token has been cancelled.
@@ -44,7 +45,7 @@ class CancellationToken {
   ///
   /// Calling [cancel] multiple times has no additional effect.
   void cancel() {
-    if (!_isCancelled) {
+    if (!_isCancelled && !_isDisposed && !_controller.isClosed) {
       _isCancelled = true;
       _controller.add(null);
     }
@@ -54,7 +55,10 @@ class CancellationToken {
   ///
   /// After calling [dispose], this token should not be used again.
   void dispose() {
-    _controller.close();
+    if (!_isDisposed) {
+      _isDisposed = true;
+      _controller.close();
+    }
   }
 }
 
