@@ -405,6 +405,59 @@ void main() {
     );
 
     test(
+      'keeps every Set-Cookie header when several arrive from DioLink',
+      () async {
+        final server = await _Server(
+          setCookies: const ['session=abc; Path=/', 'csrf=xyz; Path=/'],
+        ).start();
+        addTearDown(server.stop);
+
+        final link = Link.from([
+          CookieLink(uri: Uri.parse(server.url)),
+          DioLink(server.url),
+        ]);
+
+        await link.request(_request()).drain<void>();
+        await link.request(_request()).drain<void>();
+
+        expect(server.sent, hasLength(2));
+        expect(server.sent.first.cookie, isNull);
+        expect(server.sent.last.cookie, contains('session=abc'));
+        expect(server.sent.last.cookie, contains('csrf=xyz'));
+        await link.dispose();
+      },
+    );
+
+    test(
+      're-joins a Set-Cookie carrying an Expires date without splitting it',
+      () async {
+        // The fix joins repeated raw set-cookie headers with ', '; the parser
+        // must not read the comma inside the Expires date as a separator, or
+        // the later cookie and the date itself get mangled.
+        final server = await _Server(
+          setCookies: const [
+            'long=1; Expires=Wed, 21 Oct 2037 07:28:00 GMT; Path=/',
+            'short=2; Path=/',
+          ],
+        ).start();
+        addTearDown(server.stop);
+
+        final link = Link.from([
+          CookieLink(uri: Uri.parse(server.url)),
+          DioLink(server.url),
+        ]);
+
+        await link.request(_request()).drain<void>();
+        await link.request(_request()).drain<void>();
+
+        expect(server.sent.last.cookie,
+            anyOf('long=1; short=2', 'short=2; long=1'));
+        expect(server.sent.last.cookie, isNot(contains('Expires=')));
+        await link.dispose();
+      },
+    );
+
+    test(
       'sends the caller configuration through a shared Dio client',
       () async {
         final server = await _Server().start();
