@@ -56,15 +56,28 @@ class IsolateStore extends Store {
   static Future<IsolateStore> memory() => _open(const _BackendSpec.memory());
 
   /// Spawns an [IsolateStore] whose worker holds a [HiveStore] box named
-  /// [boxName], durably written under [path] when one is given.
+  /// [boxName], durably written under [path] when one is given, or under the
+  /// path most recent [HiveStore.init] recorded when [path] is omitted.
+  ///
+  /// Throws an [ArgumentError] when neither is given: the worker cannot open a
+  /// Hive box without a path, so failing here beats crashing deep inside it.
   ///
   /// The box is owned by the worker: it is opened there and closed by [close].
   /// Do not open the same box name on the calling isolate.
   static Future<IsolateStore> hive({
     required String boxName,
     String? path,
-  }) =>
-      _open(_BackendSpec.hive(boxName, path));
+  }) async {
+    final resolvedPath = path ?? HiveStore.defaultPath;
+    if (resolvedPath == null) {
+      throw ArgumentError.value(
+        path,
+        'path',
+        'Provide path or call HiveStore.init(onPath:) before IsolateStore.hive',
+      );
+    }
+    return _open(_BackendSpec.hive(boxName, resolvedPath));
+  }
 
   static Future<IsolateStore> _open(_BackendSpec spec) async {
     final store = IsolateStore._(await _IsolateSession.start(spec));
