@@ -63,6 +63,13 @@ class GraphQLCache extends NormalizingDataProxy {
         'must be positive',
       );
     }
+    // Seed the bookkeeping from whatever the store already holds — a reopened
+    // persistent store — so pre-existing entries count toward every limit from
+    // the first operation instead of only from the next write. Without any
+    // TTL or size limit there is no bookkeeping to seed and the cost is zero.
+    if (_tracksEntries) {
+      _seedExistingEntries();
+    }
   }
 
   /// Stores the underlying normalized data. Defaults to an [InMemoryStore]
@@ -446,6 +453,35 @@ class GraphQLCache extends NormalizingDataProxy {
     if (entry != null) {
       entry.touchedAt = _clock();
     }
+  }
+
+  /// Seed [_entries] and [_trackedSize] from [store] so entities that were
+  /// written before this cache instance existed (a reopened [HiveStore], say)
+  /// count toward [maxEntries], [maxSizeBytes] and the TTL bookkeeping from
+  /// construction.
+  ///
+  /// Each seeded entry gets the TTL that applies to it now ([_ttlFor]) and the
+  /// construction clock ([_clock]) as its touch time: the store keeps no
+  /// original timestamps (out of scope), so an entry's expiry restarts from
+  /// now. Entries larger than the budgets are still subject to the same
+  /// eviction rule as written ones.
+  void _seedExistingEntries() {
+    final now = _clock();
+    for (final MapEntry(key: key, value: value) in store.toMap().entries) {
+      if (value == null) {
+        // A null store entry is a delete; there is nothing to bookkeep.
+        continue;
+      }
+      final ttl = _ttlFor(key);
+      final size = maxSizeBytes == null ? 0 : _estimateSize(value);
+      _entries[key] = _CacheEntry(
+        expiresAt: ttl == null ? null : now.add(ttl),
+        touchedAt: now,
+        size: size,
+      );
+      _trackedSize += size;
+    }
+    _enforceLimits();
   }
 
   /// Record the write of [value] under [dataId], replacing any earlier

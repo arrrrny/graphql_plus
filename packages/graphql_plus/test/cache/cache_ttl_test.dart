@@ -246,6 +246,84 @@ void main() {
     });
   });
 
+  group('GraphQLCache seeding from a pre-populated store (issue #98)', () {
+    test('seeds pre-existing entries into maxEntries on construction', () {
+      final store = InMemoryStore({
+        'User:1': {'__typename': 'User', 'id': '1', 'name': 'Ada'},
+        'User:2': {'__typename': 'User', 'id': '2', 'name': 'Grace'},
+        'User:3': {'__typename': 'User', 'id': '3', 'name': 'Alan'},
+      });
+
+      // before the fix the cache starts with empty bookkeeping and lets all
+      // three pre-existing entries live past the limit
+      final cache = GraphQLCache(store: store, maxEntries: 2);
+
+      expect(store.toMap().length, 2);
+      expect(cache.readNormalized('User:2'), isNotNull);
+      expect(cache.readNormalized('User:3'), isNotNull);
+    });
+
+    test('pre-existing entries expire against defaultTtl from construction',
+        () {
+      final clock = _FakeClock();
+      final store = InMemoryStore({
+        'User:1': {'__typename': 'User', 'id': '1', 'name': 'Ada'},
+        'User:2': {'__typename': 'User', 'id': '2', 'name': 'Grace'},
+      });
+
+      final cache = GraphQLCache(
+        store: store,
+        defaultTtl: const Duration(seconds: 10),
+        clock: clock.call,
+      );
+
+      // seeded entries carry the construction clock, so they expire like any
+      // other entry instead of living until evicted or forever
+      clock.advance(const Duration(seconds: 11));
+      expect(cache.readNormalized('User:1'), isNull);
+      expect(cache.readNormalized('User:2'), isNull);
+      expect(store.toMap(), isEmpty);
+    });
+
+    test('counts pre-existing entries toward maxSizeBytes on construction', () {
+      final store = InMemoryStore({
+        'User:1': {'name': 'aaaaaaaaaa'},
+        'User:2': {'name': 'bbbbbbbbbb'},
+        'User:3': {'name': 'cccccccccc'},
+      });
+
+      // three small entities (~21 bytes each) must not all survive a budget
+      // that fits two (~42 bytes)
+      final cache = GraphQLCache(store: store, maxSizeBytes: 45);
+
+      expect(store.toMap().length, lessThan(3));
+      for (final id in store.toMap().keys) {
+        expect(cache.readNormalized(id), isNotNull);
+      }
+    });
+
+    test(
+        'a cache with no TTL or size limits leaves a populated store untouched',
+        () {
+      final clock = _FakeClock();
+      final store = InMemoryStore({
+        'User:1': {'name': 'Ada'},
+        'User:2': {'name': 'Grace'},
+      });
+
+      // no defaultTtl/typeTtl/maxEntries/maxSizeBytes: construction must not
+      // evict, expire or otherwise rewrite the pre-existing entries
+      final cache = GraphQLCache(store: store, clock: clock.call);
+
+      expect(store.toMap().keys, unorderedEquals(['User:1', 'User:2']));
+      expect(cache.readNormalized('User:1'), {'name': 'Ada'});
+
+      clock.advance(const Duration(days: 3650));
+      expect(cache.readNormalized('User:1'), {'name': 'Ada'});
+      expect(store.toMap().length, 2);
+    });
+  });
+
   group('GraphQLCache manual invalidation and eviction', () {
     test('evict removes a single entity', () {
       final cache = GraphQLCache(store: InMemoryStore());
