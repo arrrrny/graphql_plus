@@ -111,6 +111,135 @@ void main() {
     });
   });
 
+  group('Concrete writes under an optimistic patch', () {
+    late GraphQLCache cache;
+
+    setUp(() {
+      cache = GraphQLCache();
+    });
+
+    Request userRequest() => Request(
+          operation: Operation(
+            document: parseString(r'''
+              query {
+                user {
+                  __typename
+                  id
+                  name
+                }
+              }
+            '''),
+          ),
+        );
+
+    Request userRoleRequest() => Request(
+          operation: Operation(
+            document: parseString(r'''
+              query {
+                user {
+                  __typename
+                  id
+                  role
+                }
+              }
+            '''),
+          ),
+        );
+
+    final userFragment = FragmentRequest(
+      fragment: Fragment(
+        document: parseString(r'''
+          fragment UserName on User {
+            __typename
+            id
+            name
+          }
+        '''),
+      ),
+      idFields: {'__typename': 'User', 'id': '1'},
+    );
+
+    final userRoleFragment = FragmentRequest(
+      fragment: Fragment(
+        document: parseString(r'''
+          fragment UserRole on User {
+            __typename
+            id
+            role
+          }
+        '''),
+      ),
+      idFields: {'__typename': 'User', 'id': '1'},
+    );
+
+    test('writeQuery does not bake an optimistic patch into the base store',
+        () {
+      cache.writeNormalized('User:1', {
+        '__typename': 'User',
+        'id': '1',
+        'name': 'Original',
+        'role': 'viewer',
+      });
+
+      cache.recordOptimisticTransaction(
+        (proxy) => proxy
+          ..writeQuery(
+            userRequest(),
+            data: {
+              'user': {'__typename': 'User', 'id': '1', 'name': 'Optimistic'},
+            },
+          ),
+        'm1',
+      );
+
+      // Concrete network write: the operation selects `role` only, so `name`
+      // is not part of the write — but the merge must not read the optimistic
+      // overlay of `User:1` or the patch's `name` gets baked into the store.
+      cache.writeQuery(
+        userRoleRequest(),
+        data: {
+          'user': {'__typename': 'User', 'id': '1', 'role': 'admin'},
+        },
+      );
+
+      cache.removeOptimisticPatch('m1');
+
+      final base = cache.readNormalized('User:1', optimistic: false);
+      expect(base?['name'], 'Original');
+      expect(base?['role'], 'admin');
+    });
+
+    test('writeFragment does not bake an optimistic patch into the base store',
+        () {
+      cache.writeNormalized('User:1', {
+        '__typename': 'User',
+        'id': '1',
+        'name': 'Original',
+        'role': 'viewer',
+      });
+
+      cache.recordOptimisticTransaction(
+        (proxy) => proxy
+          ..writeFragment(
+            userFragment,
+            data: {'__typename': 'User', 'id': '1', 'name': 'Optimistic'},
+          ),
+        'm1',
+      );
+
+      cache.writeFragment(
+        userRoleFragment,
+        data: {'__typename': 'User', 'id': '1', 'role': 'admin'},
+      );
+
+      cache.removeOptimisticPatch('m1');
+
+      final base = cache.readNormalized('User:1', optimistic: false);
+      expect(base?['name'], 'Original');
+      expect(base?['role'], 'admin');
+    });
+  });
+
   group('Handles cyclical references', () {
     final GraphQLCache cache = getTestCache();
     test('lazily reads cyclical references', () {
