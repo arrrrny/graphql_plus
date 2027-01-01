@@ -15,7 +15,8 @@ void main() {
       expect(tester.takeException(), isAssertionError);
     });
 
-    testWidgets('swapping GraphQLProvider.client detaches the old notifier and '
+    testWidgets(
+        'swapping GraphQLProvider.client detaches the old notifier and '
         'attaches the new one', (WidgetTester tester) async {
       final notifierA = _CountingNotifier(_newClient());
       final notifierB = _CountingNotifier(_newClient());
@@ -26,7 +27,7 @@ void main() {
       Widget build(GraphQLClient client) {
         builds++;
         seen = client;
-        return const Text('consumer');
+        return const SizedBox.shrink();
       }
 
       await tester.pumpWidget(GraphQLProvider(
@@ -34,7 +35,6 @@ void main() {
         child: GraphQLConsumer(builder: build),
       ));
       expect(seen, notifierA.value);
-      final afterMount = builds;
 
       // Swap the provider to a new client by rebuilding with a new notifier.
       await tester.pumpWidget(GraphQLProvider(
