@@ -92,6 +92,15 @@ void main() {
         final watch = options.asWatchQueryOptions();
         expect(watch.optimisticResult, same(optimisticResult));
       });
+
+      test('GraphQLClient.copyWith preserves deduplicatePollers', () {
+        final client = GraphQLClient(
+          cache: getTestCache(),
+          link: MockLink(),
+          deduplicatePollers: true,
+        );
+        expect(client.copyWith().queryManager.deduplicatePollers, isTrue);
+      });
     });
 
     group('type getters', () {
