@@ -468,5 +468,34 @@ void main() {
 
       expect(a, isNot(b));
     });
+
+    test(
+        'offlineIdempotencyKeyFor: mutation M { m } is the unsigned 64-bit '
+        'FNV-1a vector', () {
+      // Verified unsigned 64-bit FNV-1a digest of the canonical payload
+      // jsonEncode(['mutation M { m }', null, {}]).
+      expect(
+        offlineIdempotencyKeyFor(document: 'mutation M { m }'),
+        'b99857b93637c55d',
+      );
+    });
+
+    test(
+        'offlineIdempotencyKeyFor: a different variable value gives a '
+        'different 16-hex-char digest', () {
+      final String base =
+          offlineIdempotencyKeyFor(document: 'mutation M { m }');
+      final String other = offlineIdempotencyKeyFor(
+        document: 'mutation M { m }',
+        variables: <String, dynamic>{'x': 1},
+      );
+
+      // 16 lowercase hex chars with no leading '-': a signed 64-bit int
+      // emits '-...' once bit 63 is set, and the old literals did not even
+      // compile under dart2js.
+      expect(RegExp(r'^[0-9a-f]{16}$').hasMatch(base), isTrue);
+      expect(RegExp(r'^[0-9a-f]{16}$').hasMatch(other), isTrue);
+      expect(base, isNot(other));
+    });
   });
 }
