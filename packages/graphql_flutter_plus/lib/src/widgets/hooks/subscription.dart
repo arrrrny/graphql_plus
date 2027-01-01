@@ -1,11 +1,13 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:graphql_plus/graphql_plus.dart';
 import 'package:graphql_flutter_plus/src/widgets/hooks/graphql_client.dart';
+
+import '_connectivity_check_stub.dart'
+    if (dart.library.io) '_connectivity_check_io.dart';
 
 typedef OnSubscriptionResult<TParsed> = void Function(
   QueryResult<TParsed> subscriptionResult,
@@ -69,6 +71,8 @@ class _SubscriptionHookState<TParsed> extends HookState<
     Stream<QueryResult<TParsed>>, _SubscriptionHook<TParsed>> {
   late Stream<QueryResult<TParsed>> stream;
 
+  bool _disposed = false;
+
   List<ConnectivityResult> _currentConnectivityResult = [
     ConnectivityResult.none
   ];
@@ -98,13 +102,16 @@ class _SubscriptionHookState<TParsed> extends HookState<
   void didUpdateHook(_SubscriptionHook<TParsed> oldHook) {
     super.didUpdateHook(oldHook);
 
-    if (hook.options != oldHook.options || hook.client != oldHook.client) {
+    if (hook.options != oldHook.options ||
+        hook.client != oldHook.client ||
+        hook.onSubscriptionResult != oldHook.onSubscriptionResult) {
       _initSubscription();
     }
   }
 
   @override
   void dispose() {
+    _disposed = true;
     _networkSubscription?.cancel();
     super.dispose();
   }
@@ -113,24 +120,22 @@ class _SubscriptionHookState<TParsed> extends HookState<
     //if from offline to online
     if (_currentConnectivityResult.contains(ConnectivityResult.none) &&
         (results.contains(ConnectivityResult.mobile) ||
-            results.contains(ConnectivityResult.wifi))) {
+            results.contains(ConnectivityResult.wifi) ||
+            results.contains(ConnectivityResult.ethernet) ||
+            results.contains(ConnectivityResult.vpn))) {
       _currentConnectivityResult = List.from(results, growable: false);
 
       // android connectivitystate cannot be trusted
-      // validate with nslookup
-      if (Platform.isAndroid) {
-        try {
-          final nsLookupResult = await InternetAddress.lookup('google.com');
-          if (nsLookupResult.isNotEmpty &&
-              nsLookupResult[0].rawAddress.isNotEmpty) {
-            _initSubscription();
-          }
-          // on exception -> no real connection, set current state to none
-        } on SocketException catch (_) {
+      // validate with nslookup (web/other platforms: reachable by definition)
+      final reachable = await hasReachableNetwork();
+      if (!_disposed) {
+        if (reachable) {
+          // rebuild so build() returns the new stream; without setState the
+          // widget would keep consuming the old subscription
+          setState(_initSubscription);
+        } else {
           _currentConnectivityResult = [ConnectivityResult.none];
         }
-      } else {
-        _initSubscription();
       }
     } else {
       _currentConnectivityResult = List.from(results, growable: false);

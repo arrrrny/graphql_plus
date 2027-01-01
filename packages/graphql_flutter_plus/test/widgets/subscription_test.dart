@@ -1,4 +1,8 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:convert';
+
+import 'package:connectivity_plus_platform_interface/connectivity_plus_platform_interface.dart';
 
 // The Material widgets are the point of these tests; the deprecation of
 // `package:flutter/material.dart` (Flutter 3.47.0+) is an SDK-wide migration that
@@ -121,4 +125,171 @@ void main() {
       verifyNoMoreInteractions(mockHttpClient);
     });
   });
+
+  group('Subscription reconnection', () {
+    late EventHttpClient eventClient;
+    late HttpLink eventLink;
+    late ValueNotifier<GraphQLClient> notifier;
+    late FakeConnectivity fakeConnectivity;
+
+    SubscriptionOptions<Map<String, dynamic>> buildOptions() =>
+        SubscriptionOptions<Map<String, dynamic>>(document: query);
+
+    Future<void> pumpSubscription(
+      WidgetTester tester,
+      OnSubscriptionResult<Map<String, dynamic>>? onResult, {
+      required SubscriptionOptions<Map<String, dynamic>> options,
+    }) async {
+      await tester.pumpWidget(GraphQLProvider(
+        client: notifier,
+        child: LivePage(options: options, onSubscriptionResult: onResult),
+      ));
+      await tester.pumpAndSettle();
+    }
+
+    setUp(() async {
+      eventClient = EventHttpClient();
+      eventLink = HttpLink('https://unused/graphql', httpClient: eventClient);
+      notifier = ValueNotifier(GraphQLClient(
+        cache: GraphQLCache(store: await HiveStore.open()),
+        link: eventLink,
+      ));
+      fakeConnectivity = FakeConnectivity();
+    });
+
+    tearDown(() async {
+      fakeConnectivity.dispose();
+      notifier.dispose();
+    });
+
+    testWidgets('probe: the initial subscription delivers its first event',
+        (tester) async {
+      await pumpSubscription(tester, null, options: buildOptions());
+      expect(find.text('event-1'), findsOneWidget);
+    });
+
+    testWidgets(
+        're-subscribes when only onSubscriptionResult changes and '
+        'calls the new callback', (tester) async {
+      final callsA = <String>[];
+      final callsB = <String>[];
+      final options = buildOptions();
+
+      await pumpSubscription(tester, (result, client) {
+        callsA.add((result.data?['foo'] as String?) ?? '');
+      }, options: options);
+      expect(callsA, ['event-1']);
+
+      await tester.pumpWidget(GraphQLProvider(
+        client: notifier,
+        child: LivePage(
+          options: options,
+          onSubscriptionResult: (result, client) {
+            callsB.add((result.data?['foo'] as String?) ?? '');
+          },
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      expect(callsB, contains('event-2'),
+          reason: 'didUpdateHook must re-subscribe when onSubscriptionResult '
+              'changes, and the new callback must receive the new stream events');
+    });
+
+    testWidgets(
+        'rebuilds and shows the new stream after offline to online '
+        'connectivity change', (tester) async {
+      await pumpSubscription(tester, null, options: buildOptions());
+      expect(find.text('event-1'), findsOneWidget);
+
+      fakeConnectivity.emit([ConnectivityResult.none]);
+      await tester.pump();
+      fakeConnectivity.emit([ConnectivityResult.wifi]);
+      await tester.pumpAndSettle();
+
+      expect(find.text('event-2'), findsOneWidget,
+          reason: '_onNetworkChange must setState/rebuild so build() returns '
+              'the new stream after a connectivity transition');
+    });
+  });
+}
+
+/// Controllable HTTP mock: every request returns a `200` with one subscription
+/// event carrying an incrementing id, and counts the requests. Exercises the
+/// real HttpLink transport and parsing — the transport is not what is under
+/// test, the hook's rebuild logic is.
+class EventHttpClient extends Mock implements http.Client {
+  int requestCount = 0;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final id = ++requestCount;
+    return http.StreamedResponse(
+      Stream<List<int>>.value(
+        utf8.encode('{"data":{"foo":"event-$id"}}'),
+      ),
+      200,
+      headers: const {'content-type': 'application/json'},
+    );
+  }
+}
+
+/// Deterministic connectivity seam: replaces the platform implementation
+/// (which on Linux talks to NetworkManager over D-Bus and cannot be driven
+/// from a widget test) with a fake whose stream the test drives.
+class FakeConnectivity {
+  FakeConnectivity() {
+    _original = ConnectivityPlatform.instance;
+    _platform = _FakeConnectivityPlatform();
+    ConnectivityPlatform.instance = _platform;
+  }
+
+  static ConnectivityPlatform? _original;
+  late final _FakeConnectivityPlatform _platform;
+
+  void emit(List<ConnectivityResult> results) => _platform.emit(results);
+
+  void dispose() {
+    ConnectivityPlatform.instance = _original!;
+    _platform.dispose();
+  }
+}
+
+class _FakeConnectivityPlatform extends ConnectivityPlatform {
+  final _controller = StreamController<List<ConnectivityResult>>.broadcast();
+
+  @override
+  Stream<List<ConnectivityResult>> get onConnectivityChanged =>
+      _controller.stream;
+
+  @override
+  Future<List<ConnectivityResult>> checkConnectivity() async =>
+      [ConnectivityResult.none];
+
+  void emit(List<ConnectivityResult> results) => _controller.add(results);
+
+  void dispose() => _controller.close();
+}
+
+class LivePage extends StatelessWidget {
+  LivePage({required this.options, this.onSubscriptionResult});
+
+  final SubscriptionOptions<Map<String, dynamic>> options;
+  final OnSubscriptionResult<Map<String, dynamic>>? onSubscriptionResult;
+
+  @override
+  Widget build(BuildContext context) {
+    return Subscription<Map<String, dynamic>>(
+      options: options,
+      onSubscriptionResult: onSubscriptionResult,
+      builder: (QueryResult<Map<String, dynamic>> result,
+          {Refetch? refetch, FetchMore? fetchMore}) {
+        final foo = result.data?['foo'];
+        return Directionality(
+          textDirection: TextDirection.ltr,
+          child: Text(foo?.toString() ?? 'loading'),
+        );
+      },
+    );
+  }
 }
