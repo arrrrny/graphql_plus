@@ -60,7 +60,7 @@ class GraphQLClient implements GraphQLDataProxy {
     bool? alwaysRebroadcast,
     DeepEqualsFn? deepEquals,
     AsyncDeepEqualsFn? asyncDeepEquals,
-    bool deduplicatePollers = false,
+    bool? deduplicatePollers,
     Duration? queryRequestTimeout,
   }) {
     return GraphQLClient(
@@ -70,7 +70,7 @@ class GraphQLClient implements GraphQLDataProxy {
       alwaysRebroadcast: alwaysRebroadcast ?? queryManager.alwaysRebroadcast,
       deepEquals: deepEquals,
       asyncDeepEquals: asyncDeepEquals,
-      deduplicatePollers: deduplicatePollers,
+      deduplicatePollers: deduplicatePollers ?? queryManager.deduplicatePollers,
       queryRequestTimeout: queryRequestTimeout ?? queryManager.requestTimeout,
     );
   }
