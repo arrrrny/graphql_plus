@@ -203,17 +203,22 @@ class QueryManager {
 
   Future<QueryResult<TParsed>> mutate<TParsed>(
       MutationOptions<TParsed> options) async {
+    // A unique id per mutation: concurrent one-off mutations must not share
+    // `_oneOffOpId`, or one settling would remove the other's optimistic patch
+    // (and its `.update` child) from the cache.
+    final String opId = 'mutate-${generateQueryId()}';
+
     final mutationCallbacks = MutationCallbackHandler<TParsed>(
       cache: cache,
       options: options,
-      queryId: _oneOffOpId,
+      queryId: opId,
     );
 
     // Resolve eagerly first: with an [MutationOptions.optimisticResult] this
-    // records the optimistic patch for `_oneOffOpId` in the cache, which is
+    // records the optimistic patch for `opId` in the cache, which is
     // the parent of the patch the optimistic `update` pass writes into.
     final MultiSourceResult<TParsed> allResults =
-        fetchQueryAsMultiSourceResult(_oneOffOpId, options);
+        fetchQueryAsMultiSourceResult(opId, options);
 
     // Optimistic pass — the same contract the `Mutation` widget gets from its
     // ObservableQuery: `update` is invoked with the optimistic result before it
@@ -253,7 +258,7 @@ class QueryManager {
             )
           : queryOptions;
       futures.add(
-        fetchQuery('${_oneOffOpId}-refetch-$i', effectiveOptions),
+        fetchQuery('$opId-refetch-$i', effectiveOptions),
       );
     }
 
