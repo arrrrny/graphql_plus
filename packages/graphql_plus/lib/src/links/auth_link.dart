@@ -86,8 +86,15 @@ class AuthLink extends Link {
     if (existing != null) return existing;
     final future = Future<String?>.sync(getToken);
     _refreshing = future;
+    // The whenComplete future is discarded; when the refresh fails its error would
+    // otherwise surface as a second, uncaught async error alongside the one the
+    // awaiter (refreshAndReplay) already receives, so handle that duplicate here.
     future.whenComplete(() {
       if (identical(_refreshing, future)) _refreshing = null;
+    }).catchError((Object error, StackTrace stack) {
+      // Handled: the refresh error is delivered to the awaiter, which surfaces the
+      // original error. Return null to swallow the duplicate on this discarded future.
+      return null;
     });
     return future;
   }
@@ -103,35 +110,6 @@ class AuthLink extends Link {
       var cancelled = false;
       var replaying = false;
 
-      Future<void> refreshAndReplay(
-        Object originalError,
-        StackTrace originalStack,
-      ) async {
-        replaying = true;
-        try {
-          final refreshedToken = await _refresh();
-          if (cancelled) return;
-          // Reuse the token the shared refresh produced rather than calling getToken again:
-          // a caller that rotates tokens per call must not hand a second value to the replay.
-          final retried = _applyToken(request, headerKey, refreshedToken);
-          if (cancelled) return;
-
-          await for (final response in next(retried)) {
-            if (cancelled) break;
-            controller.add(response);
-          }
-          if (!cancelled) await controller.close();
-        } catch (_) {
-          // The replay itself failed. Surface the *original* error: it is the one the caller
-          // cares about, and a failure while refreshing must not mask it. The stream is then
-          // closed, so the listener terminates instead of hanging on an open subscription.
-          if (!cancelled) {
-            controller.addError(originalError, originalStack);
-            await controller.close();
-          }
-        }
-      }
-
       /// Ends the stream with [error], unchanged.
       ///
       /// [cancelOnError] cancels the forwarded subscription without calling `onDone`, and a
@@ -141,6 +119,48 @@ class AuthLink extends Link {
         if (cancelled) return;
         controller.addError(error, stack);
         await controller.close();
+      }
+
+      Future<void> refreshAndReplay(
+        Object originalError,
+        StackTrace originalStack,
+      ) async {
+        replaying = true;
+        String? refreshedToken;
+        try {
+          refreshedToken = await _refresh();
+        } catch (_) {
+          // A refresh failure surfaces the original error and closes cleanly; the
+          // refresh's own error must not mask it.
+          if (!cancelled) await fail(originalError, originalStack);
+          return;
+        }
+        if (cancelled) return;
+        // Reuse the token the shared refresh produced rather than calling getToken again:
+        // a caller that rotates tokens per call must not hand a second value to the replay.
+        final retried = _applyToken(request, headerKey, refreshedToken);
+        if (cancelled) return;
+
+        // Bind the replay to forwardSub so a consumer cancellation cancels it, and let
+        // the replay's own error through: the second error is the one the caller cares
+        // about, not the stale original that started the refresh.
+        try {
+          forwardSub = next(retried).listen(
+            (response) {
+              if (!cancelled) controller.add(response);
+            },
+            onError: (Object replayError, StackTrace replayStack) async {
+              await fail(replayError, replayStack);
+            },
+            onDone: () {
+              if (!cancelled) controller.close();
+            },
+            cancelOnError: true,
+          );
+        } catch (replayError, replayStack) {
+          // next(retried) or its listen threw synchronously.
+          await fail(replayError, replayStack);
+        }
       }
 
       Future<void> run() async {
