@@ -237,6 +237,20 @@ class GraphQLCache extends NormalizingDataProxy {
     return value;
   }
 
+  /// Reads existing normalized state without optimistic overlays so a
+  /// concrete write can never bake an active optimistic patch into the
+  /// base store. The normalizing proxy calls this from [writeQuery] and
+  /// [writeFragment] via its `read` callback.
+  @override
+  Map<String, dynamic>? readForNormalization(String dataId) {
+    if (dataId == 'Mutation') return readNormalized(dataId);
+    final hasActiveOptimisticPatch =
+        optimisticPatches.any((patch) => patch.data.containsKey(dataId));
+    return hasActiveOptimisticPatch
+        ? readNormalized(dataId, optimistic: false)
+        : readNormalized(dataId);
+  }
+
   /// Write normalized data into the cache,
   /// deeply merging maps with existing values
   ///

@@ -67,6 +67,13 @@ abstract class NormalizingDataProxy extends GraphQLDataProxy {
   @protected
   Map<String, dynamic>? readNormalized(String rootId, {bool optimistic});
 
+  /// Reads existing normalized state while normalizing a write.
+  /// Concrete caches read without optimistic overlays so transient patches
+  /// are never baked into the base store.
+  @protected
+  Map<String, dynamic>? readForNormalization(String dataId) =>
+      readNormalized(dataId);
+
   /// Write normalized data into the cache.
   ///
   /// Called from [writeQuery] and [writeFragment].
@@ -128,7 +135,7 @@ abstract class NormalizingDataProxy extends GraphQLDataProxy {
       normalizeOperation(
         // provided from cache
         write: (dataId, value) => writeNormalized(dataId, value),
-        read: (dataId) => readNormalized(dataId),
+        read: readForNormalization,
         typePolicies: typePolicies,
         dataIdFromObject: dataIdFromObject,
         acceptPartialData: acceptPartialData,
@@ -166,7 +173,7 @@ abstract class NormalizingDataProxy extends GraphQLDataProxy {
       normalizeFragment(
         // provided from cache
         write: (dataId, value) => writeNormalized(dataId, value),
-        read: (dataId) => readNormalized(dataId),
+        read: readForNormalization,
         typePolicies: typePolicies,
         dataIdFromObject: dataIdFromObject,
         acceptPartialData: acceptPartialData,
