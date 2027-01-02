@@ -178,14 +178,29 @@ class DioLink extends Link {
     try {
       return await _send(request);
     } on dio.DioException catch (error, stackTrace) {
-      if (error.type == dio.DioExceptionType.cancel) {
-        throw CancelledException('HTTP request was cancelled');
+      switch (error.type) {
+        case dio.DioExceptionType.cancel:
+          throw CancelledException('HTTP request was cancelled');
+        case dio.DioExceptionType.connectionTimeout:
+        case dio.DioExceptionType.sendTimeout:
+        case dio.DioExceptionType.receiveTimeout:
+        case dio.DioExceptionType.connectionError:
+        case dio.DioExceptionType.badCertificate:
+          throw NetworkException.fromException(
+            originalException: error,
+            originalStackTrace: stackTrace,
+            message: error.message,
+            uri: error.requestOptions.uri,
+          );
+        case dio.DioExceptionType.transformTimeout:
+        case dio.DioExceptionType.badResponse:
+        case dio.DioExceptionType.unknown:
+          throw ServerException(
+            originalException: error,
+            originalStackTrace: stackTrace,
+            statusCode: error.response?.statusCode,
+          );
       }
-      throw ServerException(
-        originalException: error,
-        originalStackTrace: stackTrace,
-        statusCode: error.response?.statusCode,
-      );
     }
   }
 
@@ -409,7 +424,7 @@ class DioLink extends Link {
         .toList();
     if (request.operation.operationName != null) {
       definitions.removeWhere(
-        (node) => node.name!.value != request.operation.operationName,
+        (node) => node.name?.value != request.operation.operationName,
       );
     }
     if (definitions.length != 1) return false;

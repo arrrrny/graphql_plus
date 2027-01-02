@@ -114,6 +114,62 @@ void main() {
     });
   });
 
+  group('IsolateStore.hive default path (issue #76)', () {
+    // Declared first: this is the first test in the file that would touch
+    // Hive state on the main isolate, and it must run while Hive is still
+    // uninitialized so the "no default path" case is real.
+    test('throws loudly when neither path nor HiveStore.init is given',
+        () async {
+      await expectLater(
+        IsolateStore.hive(boxName: 'no-default-path'),
+        throwsA(isA<ArgumentError>()),
+      );
+    });
+
+    test('persists through the HiveStore.init path when path is omitted',
+        () async {
+      final dir = '${boxRoot}implicit-default';
+      HiveStore.init(onPath: dir);
+
+      final store = await IsolateStore.hive(boxName: 'implicit-roundtrip');
+      store.putAll(data);
+      await store.flush();
+      await store.close();
+
+      final reopened = await IsolateStore.hive(boxName: 'implicit-roundtrip');
+      addTearDown(reopened.close);
+      expect(reopened.toMap(), equals(data));
+    });
+
+    test('an explicit path overrides HiveStore.defaultPath', () async {
+      final defaultDir = '${boxRoot}implicit-default-2';
+      final explicitDir = '${boxRoot}explicit-override';
+      HiveStore.init(onPath: defaultDir);
+
+      final store = await IsolateStore.hive(
+        boxName: 'override-box',
+        path: explicitDir,
+      );
+      store.putAll(data);
+      await store.flush();
+      await store.close();
+
+      final viaExplicit = await IsolateStore.hive(
+        boxName: 'override-box',
+        path: explicitDir,
+      );
+      addTearDown(viaExplicit.close);
+      expect(viaExplicit.toMap(), equals(data));
+
+      final viaDefault = await IsolateStore.hive(
+        boxName: 'override-box',
+        path: defaultDir,
+      );
+      addTearDown(viaDefault.close);
+      expect(viaDefault.toMap(), isEmpty);
+    });
+  });
+
   group('IsolateStore (hive backend)', () {
     test('persists a large cache to disk on the worker', () async {
       final path = '${boxRoot}persist';

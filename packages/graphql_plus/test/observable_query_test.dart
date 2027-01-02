@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:test/test.dart';
 import 'package:mockito/mockito.dart';
 
@@ -5,6 +7,13 @@ import 'package:graphql_plus/graphql_plus.dart';
 import 'package:gql/language.dart';
 
 import './helpers.dart';
+
+/// Sentinel a throwing `onData` callback raises, so the test can prove the
+/// throw still propagated (was not swallowed into a silent cleanup) while the
+/// query still reached the closed lifecycle.
+class _CallbackBoom implements Exception {
+  const _CallbackBoom();
+}
 
 void main() {
   const String readSingle = r'''
@@ -164,5 +173,87 @@ void main() {
       await expectation.timeout(pollExpectationTimeout);
       observable.close();
     }, timeout: pollTestTimeout);
+    test(
+        'closeQuery keeps a sideEffectsBlocking query registered until it closes',
+        () async {
+      final responseController = StreamController<Response>();
+      when(link.request(any)).thenAnswer((_) => responseController.stream);
+
+      final observable = client.watchQuery(
+        WatchQueryOptions(document: parseString(readSingle)),
+      );
+      final received = <QueryResult>[];
+      observable.onData([
+        (result) {
+          if (result != null) received.add(result);
+        },
+      ]);
+
+      observable.fetchResults();
+      expect(observable.lifecycle, QueryLifecycle.sideEffectsPending);
+
+      client.queryManager.closeQuery(observable);
+      // deferred closing: the query must stay registered while it is still
+      // blocked on side effects, and only leave `queries` on the real close
+      expect(observable.lifecycle, QueryLifecycle.sideEffectsBlocking);
+      expect(
+          client.queryManager.queries.containsKey(observable.queryId), isTrue);
+
+      responseController.add(Response(data: data, response: {}));
+      // bounded poll for the real close (fixed tree closes promptly; the
+      // unfixed tree fails on the containsKey assertion above instead)
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (observable.lifecycle != QueryLifecycle.closed &&
+          DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+
+      expect(observable.lifecycle, QueryLifecycle.closed);
+      expect(
+          client.queryManager.queries.containsKey(observable.queryId), isFalse);
+      expect(received, isNotEmpty);
+      await responseController.close();
+    }, timeout: const Timeout(Duration(seconds: 20)));
+    test(
+        'a throwing onData callback does not strand a sideEffectsBlocking query',
+        () async {
+      final responseController = StreamController<Response>();
+      when(link.request(any)).thenAnswer((_) => responseController.stream);
+
+      final observable = client.watchQuery(
+        WatchQueryOptions(document: parseString(readSingle)),
+      );
+      final errors = <Object>[];
+
+      await runZonedGuarded(() async {
+        observable.onData([(_) => throw const _CallbackBoom()]);
+        observable.fetchResults();
+        // reach sideEffectsBlocking directly: the query closes itself when the
+        // side effects settle, and must not strand on a throwing callback
+        observable.close();
+        expect(observable.lifecycle, QueryLifecycle.sideEffectsBlocking);
+
+        responseController.add(Response(data: data, response: {}));
+        // bounded poll: fixed tree closes fast, unfixed tree exits at the deadline
+        final deadline = DateTime.now().add(const Duration(seconds: 5));
+        while (observable.lifecycle != QueryLifecycle.closed &&
+            DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        // let the dropped _applyCallbacks error reach the zone handler
+        for (var i = 0; i < 20 && !errors.any((e) => e is _CallbackBoom); i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+      }, (error, stack) => errors.add(error));
+
+      expect(errors.whereType<_CallbackBoom>(), isNotEmpty,
+          reason: 'the throwing callback still propagates (not swallowed)');
+      expect(observable.lifecycle, QueryLifecycle.closed,
+          reason:
+              'a throwing callback must not strand a sideEffectsBlocking query');
+      expect(
+          client.queryManager.queries.containsKey(observable.queryId), isFalse);
+      await responseController.close();
+    }, timeout: const Timeout(Duration(seconds: 30)));
   });
 }

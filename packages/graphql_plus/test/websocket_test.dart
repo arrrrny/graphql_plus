@@ -1747,4 +1747,308 @@ Future<void> main() async {
       await done.timeout(const Duration(seconds: 5));
     });
   });
+
+  group('SocketClient subscribe lifecycle (#88)', () {
+    const String fixedUuid = '01020304-0506-4708-890a-0b0c0d0e0f10';
+
+    Uint8List fixedRandomBytes() =>
+        Uint8List.fromList(List.generate(16, (i) => i + 1));
+
+    bool isStartOrSubscribeFor(String write, String id) {
+      try {
+        final decoded = jsonDecode(write) as Map<String, dynamic>;
+        final type = decoded['type'];
+        return (type == 'start' || type == 'subscribe') && decoded['id'] == id;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    test('cancel during async serialize sends zero start/subscribe', () async {
+      final serializeCompleter = Completer<Map<String, dynamic>>();
+      final client = SocketClient(
+        wsUrl,
+        config: SocketClientConfig(
+          autoReconnect: false,
+          delayBetweenReconnectionAttempts: const Duration(milliseconds: 1),
+          serialize: (request) => serializeCompleter.future,
+        ),
+        randomBytesForUuid: fixedRandomBytes(),
+      );
+      addTearDown(() async => client.dispose());
+
+      await client.connectionState
+          .where((state) => state == SocketConnectionState.connected)
+          .first;
+
+      final writes = <String>[];
+      client.socketChannel!.stream
+          .listen((message) => writes.add(message as String));
+
+      final subscription = client.subscribe(
+        Request(
+          operation: Operation(document: parseString('subscription { foo }')),
+        ),
+        true,
+      );
+      final responseSubscription = subscription.listen((_) {});
+
+      // The start is gated behind the pending serialize: nothing written yet.
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(
+        writes.where((m) => isStartOrSubscribeFor(m, fixedUuid)),
+        isEmpty,
+        reason: 'serialize should still be pending, so no start may be written',
+      );
+
+      // Cancel while serialization is in flight: onCancel must remove the
+      // initializer so the pending serialize cannot write an orphan start.
+      await responseSubscription.cancel();
+
+      serializeCompleter.complete({
+        'query': 'subscription { foo }',
+        'operationName': null,
+        'variables': <String, dynamic>{},
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+
+      expect(
+        writes.where((m) => isStartOrSubscribeFor(m, fixedUuid)),
+        isEmpty,
+        reason:
+            'cancelling during async serialize must not send a start/subscribe',
+      );
+    });
+
+    test('subscription error emits the error and closes the response',
+        () async {
+      final client = getTestClient(wsUrl: wsUrl, autoReconnect: false);
+      addTearDown(() async => client.dispose());
+
+      await client.connectionState
+          .where((state) => state == SocketConnectionState.connected)
+          .first;
+
+      // Attach the start detector before triggering onListen (listening to the
+      // response stream) so the start write cannot slip past it.
+      final startWritten = client.socketChannel!.stream
+          .firstWhere((message) =>
+              (message as String).contains('"id":"$fixedUuid"') &&
+              (message.contains('"type":"start"') ||
+                  message.contains('"type":"subscribe"')))
+          .timeout(const Duration(seconds: 5));
+
+      final subscription = client.subscribe(
+        Request(
+          operation: Operation(document: parseString('subscription { foo }')),
+        ),
+        true,
+      );
+      final events = <Object>[];
+      final responseSubscription = subscription.listen(
+        (response) => events.add(response),
+        onError: (Object error) => events.add(error),
+        onDone: () => events.add('done'),
+      );
+
+      await startWritten; // the subscription is registered and its start sent
+
+      // Inject a server-side subscription error; the echo server bounces it back.
+      client.socketChannel!.sink.add(jsonEncode({
+        'type': 'error',
+        'id': fixedUuid,
+        'payload': {
+          'errors': [
+            {'message': 'boom'}
+          ]
+        },
+      }));
+
+      await waitForCondition(
+        () => events.length >= 2 && events[1] == 'done',
+        message: 'response stream should emit the error and then close',
+        timeout: const Duration(seconds: 5),
+      );
+      expect(events[0], isA<SubscriptionError>());
+      await responseSubscription.cancel();
+    });
+
+    test('onCancel cancels every underlying message subscription', () async {
+      final client = getTestClient(wsUrl: wsUrl, autoReconnect: false);
+      addTearDown(() async => client.dispose());
+
+      await client.connectionState
+          .where((state) => state == SocketConnectionState.connected)
+          .first;
+
+      final subscription = client.subscribe(
+        Request(
+          operation: Operation(document: parseString('subscription { foo }')),
+        ),
+        true,
+      );
+      final responseSubscription = subscription.listen((_) {});
+
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(
+        client.activeMessageSubscriptions,
+        greaterThan(0),
+        reason: 'the subscription should have live message dispatchers',
+      );
+
+      // Cancelling the response fires onCancel, which must cancel the data
+      // dispatcher and the completion watcher immediately.
+      await responseSubscription.cancel();
+
+      await waitForCondition(
+        () => client.activeMessageSubscriptions == 0,
+        message: 'onCancel should cancel every message subscription',
+        timeout: const Duration(seconds: 5),
+      );
+    });
+  });
+
+  group('WebSocket handshake timeout and onConnectionLost hardening (#99)', () {
+    test(
+        'an unanswered connection_init times out and tears the connection down',
+        () async {
+      // A server that accepts the upgrade and never answers connection_init.
+      // Before the fix the transport-ws handshake awaited the ack forever and
+      // the state stayed in `handshake`; after the fix the
+      // queryAndMutationTimeout fires and onConnectionLost tears the socket
+      // down (notConnected after the handshake) instead of hanging.
+      final server = await startServer(
+        onMessage: (WebSocket socket, dynamic data) {
+          // Intentionally silent: never answers connection_init.
+        },
+      );
+      addTearDown(() => server.close(force: true));
+
+      final client = SocketClient(
+        'ws://127.0.0.1:${server.port}',
+        protocol: GraphQLProtocol.graphqlTransportWs,
+        config: SocketClientConfig(
+          autoReconnect: false,
+          queryAndMutationTimeout: const Duration(milliseconds: 400),
+          initialPayload: {'protocol': 'graphql-transport-ws'},
+        ),
+      );
+      addTearDown(client.dispose);
+
+      final states = <SocketConnectionState>[];
+      final sub = client.connectionState.listen(states.add);
+      addTearDown(sub.cancel);
+
+      await waitForCondition(
+        () =>
+            states.contains(SocketConnectionState.handshake) &&
+            states
+                .sublist(states.indexOf(SocketConnectionState.handshake))
+                .contains(SocketConnectionState.notConnected),
+        message: 'the handshake should time out and tear down '
+            '(notConnected after the handshake) instead of hanging',
+        timeout: const Duration(seconds: 5),
+      );
+    });
+
+    test(
+        'dispose during an async onConnectionLost arms no reconnect and '
+        're-runs no init', () async {
+      final server = await startServer(
+        onMessage: (WebSocket socket, dynamic data) {},
+      );
+      addTearDown(() => server.close(force: true));
+
+      var initEvaluations = 0;
+      var callbackCalls = 0;
+      final callbackEntered = Completer<void>();
+      final releaseCallback = Completer<Duration?>();
+      var disposed = false;
+
+      final client = SocketClient(
+        'ws://127.0.0.1:${server.port}',
+        protocol: GraphQLProtocol.graphqlWs,
+        config: SocketClientConfig(
+          autoReconnect: true,
+          delayBetweenReconnectionAttempts: const Duration(milliseconds: 50),
+          initialPayload: () {
+            // Each config.initOperation evaluation with a Function payload
+            // runs this exactly once, so this counts initOperation evaluations.
+            initEvaluations++;
+            return {'protocol': 'graphql-ws'};
+          },
+          onConnectionLost: (code, reason) async {
+            callbackCalls++;
+            if (!callbackEntered.isCompleted) callbackEntered.complete();
+            return releaseCallback.future;
+          },
+        ),
+      );
+      // Dispose once, from the test while the callback is pending; the guard
+      // keeps the teardown from disposing twice if the test fails early.
+      addTearDown(() async {
+        if (!disposed) await client.dispose();
+      });
+
+      await client.connectionState
+          .where((state) => state == SocketConnectionState.connected)
+          .first;
+
+      // Start the teardown, then dispose while its onConnectionLost callback
+      // is still pending on the completer.
+      client.onConnectionLost();
+      await callbackEntered.future;
+      await client.dispose();
+      disposed = true;
+      releaseCallback.complete(const Duration(milliseconds: 50));
+
+      // Give a wrongly-armed reconnect timer time to fire and re-run init.
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+
+      expect(callbackCalls, 1,
+          reason: 'the onConnectionLost callback must run once');
+      expect(initEvaluations, 1,
+          reason: 'dispose must prevent a reconnect that re-evaluates '
+              'initOperation and arms no reconnect timer');
+    });
+
+    test(
+        'concurrent onConnectionLost triggers run the teardown and callback '
+        'once', () async {
+      final server = await startServer(
+        onMessage: (WebSocket socket, dynamic data) {},
+      );
+      addTearDown(() => server.close(force: true));
+
+      var callbackCalls = 0;
+      final client = SocketClient(
+        'ws://127.0.0.1:${server.port}',
+        protocol: GraphQLProtocol.graphqlWs,
+        config: SocketClientConfig(
+          autoReconnect: true,
+          delayBetweenReconnectionAttempts: const Duration(seconds: 30),
+          initialPayload: {'protocol': 'graphql-ws'},
+          onConnectionLost: (code, reason) async {
+            callbackCalls++;
+            return Duration.zero;
+          },
+        ),
+      );
+      addTearDown(client.dispose);
+
+      await client.connectionState
+          .where((state) => state == SocketConnectionState.connected)
+          .first;
+
+      // Two teardown triggers at once: only the first may run the teardown and
+      // the onConnectionLost callback; the second must be a no-op.
+      client.onConnectionLost();
+      client.onConnectionLost();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+
+      expect(callbackCalls, 1,
+          reason:
+              'concurrent onConnectionLost triggers must run the callback once');
+    });
+  });
 }

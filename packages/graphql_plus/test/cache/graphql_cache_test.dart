@@ -1,6 +1,8 @@
 import 'package:gql/language.dart' show parseString;
 import 'package:gql_exec/gql_exec.dart' show Request;
 import 'package:graphql_plus/src/cache/_normalizing_data_proxy.dart';
+import 'package:graphql_plus/src/cache/_optimistic_transactions.dart'
+    show OptimisticProxy;
 import 'package:normalize/normalize.dart' show PartialDataException;
 import 'package:test/test.dart';
 
@@ -424,6 +426,33 @@ void main() {
           expect(
             cache.readQuery(basicTest.request, optimistic: true),
             equals(basicTest.data),
+          );
+        },
+      );
+
+      test(
+        'readNormalized returns null when the patch explicitly nulls the root',
+        () {
+          cache.writeNormalized('User:1', {
+            '__typename': 'User',
+            'id': '1',
+            'name': 'Ada',
+          });
+          cache.recordOptimisticTransaction(
+            (proxy) {
+              (proxy as OptimisticProxy).writeNormalized('User:1', null);
+              expect(proxy.readNormalized('User:1'), isNull);
+              expect(
+                cache.readNormalized('User:1', optimistic: false),
+                equals({
+                  '__typename': 'User',
+                  'id': '1',
+                  'name': 'Ada',
+                }),
+              );
+              return proxy;
+            },
+            '1',
           );
         },
       );

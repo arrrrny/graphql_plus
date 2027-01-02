@@ -7,8 +7,9 @@ import 'package:test/test.dart';
 
 /// One scripted HTTP reply: the `Set-Cookie` headers the server sends with it.
 class _Reply {
-  const _Reply({this.setCookies = const []});
+  const _Reply({this.statusCode = 200, this.setCookies = const []});
 
+  final int statusCode;
   final List<String> setCookies;
 }
 
@@ -31,7 +32,7 @@ class _CookieServer {
       final index = seenCookie.length - 1 < replies.length
           ? seenCookie.length - 1
           : replies.length - 1;
-      request.response.statusCode = 200;
+      request.response.statusCode = replies[index].statusCode;
       request.response.headers.contentType = ContentType.json;
       for (final cookie in replies[index].setCookies) {
         request.response.headers.add('set-cookie', cookie);
@@ -66,6 +67,42 @@ class _SeededCookieStore implements CookieStore {
     calls.add(headers);
   }
 }
+
+/// A downstream link that answers every request with a canned [response] and
+/// records the `Cookie` header it was sent — the seam that feeds [CookieLink]
+/// a synthetic `HttpLinkResponseContext`, including the `rawHeaders` shape
+/// [DioLink] produces for repeated `Set-Cookie` headers.
+class _FakeHttpLink extends Link {
+  _FakeHttpLink(this.response);
+
+  final Response response;
+
+  final List<String?> seenCookie = [];
+
+  @override
+  Stream<Response> request(Request request, [NextLink? forward]) async* {
+    seenCookie.add(_cookieHeader(request));
+    yield response;
+  }
+
+  static String? _cookieHeader(Request request) {
+    final headers = request.context.entry<HttpLinkHeaders>()?.headers ??
+        const <String, String>{};
+    for (final entry in headers.entries) {
+      if (entry.key.toLowerCase() == 'cookie') return entry.value;
+    }
+    return null;
+  }
+}
+
+/// Wraps [context] in the [Response] shape a downstream link returns.
+Response _responseWith(HttpLinkResponseContext context) => Response(
+      data: const {
+        'viewer': {'id': '1'}
+      },
+      response: const {},
+      context: Context().withEntry(context),
+    );
 
 Request _viewerRequest({Map<String, String> headers = const {}}) => Request(
       operation: Operation(document: gql('{ viewer { id } }')),
@@ -179,6 +216,46 @@ void main() {
       expect(server.seenCookie.last, anyOf('a=1; b=2', 'b=2; a=1'));
     });
 
+    test('records every Set-Cookie header carried in rawHeaders', () async {
+      // The DioLink shape: HttpLinkResponseContext.rawHeaders keeps both
+      // values, while .headers collapses them to the last.
+      final downstream = _FakeHttpLink(_responseWith(HttpLinkResponseContext(
+        statusCode: 200,
+        rawHeaders: const {
+          'set-cookie': ['a=1; Path=/', 'b=2; Path=/']
+        },
+      )));
+      final link = Link.from([
+        CookieLink(uri: Uri.parse('https://api.example.com/graphql')),
+        downstream,
+      ]);
+
+      await link.request(_viewerRequest()).first;
+      await link.request(_viewerRequest()).first;
+
+      expect(downstream.seenCookie, [isNull, anyOf('a=1; b=2', 'b=2; a=1')]);
+    });
+
+    test('still records a single Set-Cookie given as headers (HttpLink shape)',
+        () async {
+      // HttpLink feeds the context via headers; the constructor derives
+      // rawHeaders from it (single value each), so this is the unchanged
+      // path and must keep working.
+      final downstream = _FakeHttpLink(_responseWith(HttpLinkResponseContext(
+        statusCode: 200,
+        headers: const {'set-cookie': 'only=1; Path=/'},
+      )));
+      final link = Link.from([
+        CookieLink(uri: Uri.parse('https://api.example.com/graphql')),
+        downstream,
+      ]);
+
+      await link.request(_viewerRequest()).first;
+      await link.request(_viewerRequest()).first;
+
+      expect(downstream.seenCookie.last, 'only=1');
+    });
+
     test('an Expires value with a comma is parsed as one cookie, not two',
         () async {
       // The comma inside the date must not start a new cookie: `a=1` is
@@ -246,6 +323,37 @@ void main() {
 
       expect(server.seenCookie[1], 'session=abc');
       expect(server.seenCookie[2], isNull);
+    });
+
+    test('a 401 Set-Cookie clears the session before the next request',
+        () async {
+      // The deletion arrives on a non-2xx response, which HttpLink surfaces as
+      // HttpLinkServerException; the Set-Cookie on that error must still be
+      // recorded before the rethrow, or the cleared session leaks on the next
+      // request (issue #102).
+      final server = _CookieServer([
+        _Reply(statusCode: 200, setCookies: ['session=abc; Path=/']),
+        _Reply(statusCode: 401, setCookies: ['session=; Max-Age=0; Path=/']),
+        _Reply(),
+      ]);
+      await server.start();
+      addTearDown(server.stop);
+
+      final link = Link.from([
+        CookieLink(uri: Uri.parse(server.url)),
+        HttpLink(server.url),
+      ]);
+
+      await link.request(_viewerRequest()).first; // 200: stores session=abc
+      await expectLater(
+        link.request(_viewerRequest()).first, // 401: rethrows, but must clear
+        throwsA(isA<HttpLinkServerException>()),
+      );
+      await link.request(_viewerRequest()).first; // 200: must not send session
+
+      expect(server.seenCookie[0], isNull);
+      expect(server.seenCookie[1], 'session=abc');
+      expect(server.seenCookie[2], isNull); // cleared by the 401 Set-Cookie
     });
 
     test('does not send a Secure cookie over http', () async {

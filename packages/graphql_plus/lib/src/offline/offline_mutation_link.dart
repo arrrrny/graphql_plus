@@ -109,7 +109,12 @@ class OfflineMutationLink extends Link {
     // link built while the device is already online would otherwise wait
     // indefinitely for an event that never comes.
     if (connectivity.isOnline) {
-      scheduleMicrotask(() => unawaited(flush()));
+      scheduleMicrotask(() {
+        if (_disposed) {
+          return;
+        }
+        unawaited(flush());
+      });
     }
   }
 
@@ -119,6 +124,7 @@ class OfflineMutationLink extends Link {
   final StreamController<OfflineMutationFailure> _failures;
   StreamSubscription<bool>? _connectivitySubscription;
   Future<int>? _inFlightFlush;
+  bool _disposed = false;
 
   /// The queue this link drains.
   final OfflineMutationQueue queue;
@@ -160,6 +166,9 @@ class OfflineMutationLink extends Link {
   /// A flush that is already running is joined rather than started twice, so
   /// two callers cannot reorder the queue between them.
   Future<int> flush() {
+    if (_disposed) {
+      return Future<int>.value(0);
+    }
     final Future<int>? inFlight = _inFlightFlush;
     if (inFlight != null) {
       return inFlight;
@@ -176,6 +185,7 @@ class OfflineMutationLink extends Link {
 
   @override
   Future<void> dispose() async {
+    _disposed = true;
     await _connectivitySubscription?.cancel();
     _connectivitySubscription = null;
     if (!_delivered.isClosed) {

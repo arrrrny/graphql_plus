@@ -50,8 +50,19 @@ class HiveStore extends Store {
   }) async =>
       HiveStore(await openBox(boxName, path: path));
 
+  /// The path the most recent [init] recorded, so [IsolateStore.hive] can
+  /// propagate it to its worker isolate when no explicit [path] is given.
+  /// `null` until [init] has run.
+  @internal
+  static String? get defaultPath => _defaultPath;
+
+  static String? _defaultPath;
+
   /// Init Hive on specific Path
-  static void init({required String onPath}) => Hive.init(onPath);
+  static void init({required String onPath}) {
+    _defaultPath = onPath;
+    Hive.init(onPath);
+  }
 
   /// Direct access to the underlying [Box].
   ///

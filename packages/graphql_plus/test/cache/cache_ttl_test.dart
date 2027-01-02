@@ -1,8 +1,19 @@
+import 'dart:async';
+
 import 'package:gql/language.dart' show parseString;
-import 'package:gql_exec/gql_exec.dart' show Context, Request;
-import 'package:graphql_plus/graphql_plus.dart' show Operation;
+import 'package:gql_exec/gql_exec.dart' show Context, Request, Response;
+import 'package:graphql_plus/graphql_plus.dart'
+    show
+        GraphQLClient,
+        Operation,
+        QueryResult,
+        QueryResultSource,
+        WatchQueryOptions;
 import 'package:graphql_plus/src/cache/cache.dart';
+import 'package:mockito/mockito.dart';
 import 'package:test/test.dart';
+
+import '../helpers.dart' show MockLink, getTestCache;
 
 Request _viewerRequest() => Request(
       operation: Operation(document: parseString(r'''
@@ -177,6 +188,139 @@ void main() {
       cache.readQuery(_viewerRequest());
 
       expect(cache.store.toMap(), isEmpty);
+    });
+
+    test('setTtl expires an entity cached before any TTL was configured', () {
+      final clock = _FakeClock();
+      final cache = GraphQLCache(
+        store: InMemoryStore(),
+        clock: clock.call,
+      );
+
+      // no defaultTtl, typeTtl, maxEntries or maxSizeBytes is configured, so
+      // the entity has no bookkeeping until setTtl creates it
+      cache.writeNormalized('User:1', {'name': 'Ada'});
+      expect(cache.readNormalized('User:1'), {'name': 'Ada'});
+
+      cache.setTtl('User:1', const Duration(seconds: 5));
+      clock.advance(const Duration(seconds: 6));
+
+      expect(cache.readNormalized('User:1'), isNull);
+    });
+
+    test('setTtl(null) clears the override and keeps the entity alive', () {
+      final clock = _FakeClock();
+      final cache = GraphQLCache(
+        store: InMemoryStore(),
+        clock: clock.call,
+      );
+
+      cache.writeNormalized('User:1', {'name': 'Ada'});
+      cache.setTtl('User:1', const Duration(seconds: 5));
+      clock.advance(const Duration(seconds: 3));
+      // a null ttl removes the override, so the entity never expires
+      cache.setTtl('User:1', null);
+
+      clock.advance(const Duration(seconds: 4));
+      expect(cache.readNormalized('User:1'), {'name': 'Ada'});
+    });
+
+    test(
+        'setTtl on an absent key leaves it uncached but applies when written later',
+        () {
+      final clock = _FakeClock();
+      final cache = GraphQLCache(
+        store: InMemoryStore(),
+        clock: clock.call,
+      );
+
+      // no bogus entry and no store write for the absent key
+      cache.setTtl('Missing:1', const Duration(seconds: 5));
+      expect(cache.readNormalized('Missing:1'), isNull);
+      expect(cache.store.toMap().containsKey('Missing:1'), isFalse);
+
+      // the override still applies to a later write under the same id
+      cache.writeNormalized('Missing:1', {'name': 'Ada'});
+      clock.advance(const Duration(seconds: 6));
+      expect(cache.readNormalized('Missing:1'), isNull);
+    });
+  });
+
+  group('GraphQLCache seeding from a pre-populated store (issue #98)', () {
+    test('seeds pre-existing entries into maxEntries on construction', () {
+      final store = InMemoryStore({
+        'User:1': {'__typename': 'User', 'id': '1', 'name': 'Ada'},
+        'User:2': {'__typename': 'User', 'id': '2', 'name': 'Grace'},
+        'User:3': {'__typename': 'User', 'id': '3', 'name': 'Alan'},
+      });
+
+      // before the fix the cache starts with empty bookkeeping and lets all
+      // three pre-existing entries live past the limit
+      final cache = GraphQLCache(store: store, maxEntries: 2);
+
+      expect(store.toMap().length, 2);
+      expect(cache.readNormalized('User:2'), isNotNull);
+      expect(cache.readNormalized('User:3'), isNotNull);
+    });
+
+    test('pre-existing entries expire against defaultTtl from construction',
+        () {
+      final clock = _FakeClock();
+      final store = InMemoryStore({
+        'User:1': {'__typename': 'User', 'id': '1', 'name': 'Ada'},
+        'User:2': {'__typename': 'User', 'id': '2', 'name': 'Grace'},
+      });
+
+      final cache = GraphQLCache(
+        store: store,
+        defaultTtl: const Duration(seconds: 10),
+        clock: clock.call,
+      );
+
+      // seeded entries carry the construction clock, so they expire like any
+      // other entry instead of living until evicted or forever
+      clock.advance(const Duration(seconds: 11));
+      expect(cache.readNormalized('User:1'), isNull);
+      expect(cache.readNormalized('User:2'), isNull);
+      expect(store.toMap(), isEmpty);
+    });
+
+    test('counts pre-existing entries toward maxSizeBytes on construction', () {
+      final store = InMemoryStore({
+        'User:1': {'name': 'aaaaaaaaaa'},
+        'User:2': {'name': 'bbbbbbbbbb'},
+        'User:3': {'name': 'cccccccccc'},
+      });
+
+      // three small entities (~21 bytes each) must not all survive a budget
+      // that fits two (~42 bytes)
+      final cache = GraphQLCache(store: store, maxSizeBytes: 45);
+
+      expect(store.toMap().length, lessThan(3));
+      for (final id in store.toMap().keys) {
+        expect(cache.readNormalized(id), isNotNull);
+      }
+    });
+
+    test(
+        'a cache with no TTL or size limits leaves a populated store untouched',
+        () {
+      final clock = _FakeClock();
+      final store = InMemoryStore({
+        'User:1': {'name': 'Ada'},
+        'User:2': {'name': 'Grace'},
+      });
+
+      // no defaultTtl/typeTtl/maxEntries/maxSizeBytes: construction must not
+      // evict, expire or otherwise rewrite the pre-existing entries
+      final cache = GraphQLCache(store: store, clock: clock.call);
+
+      expect(store.toMap().keys, unorderedEquals(['User:1', 'User:2']));
+      expect(cache.readNormalized('User:1'), {'name': 'Ada'});
+
+      clock.advance(const Duration(days: 3650));
+      expect(cache.readNormalized('User:1'), {'name': 'Ada'});
+      expect(store.toMap().length, 2);
     });
   });
 
@@ -359,5 +503,168 @@ void main() {
         throwsArgumentError,
       );
     });
+  });
+
+  // --- Rebroadcast on eviction / invalidation / expiry (issue #80) ---
+  //
+  // `_cachedDataHasChangedForAsync` used to return false whenever the cache read
+  // came back null, so a query that HAD data was never rebroadcast after
+  // evict()/invalidate()/expiry and watchers never saw the `data == null`
+  // result. Each test drives the real cache and a real watched ObservableQuery.
+
+  /// Waits until [events] holds an element matching [where]. Broadcast-stream
+  /// delivery is asynchronous relative to the code that triggers it, so the
+  /// listener is polled (with a bounded wait) rather than assumed synchronous.
+  Future<void> _waitForEvent(
+    List<QueryResult<String?>> events,
+    bool Function(QueryResult<String?>) where, {
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    final deadline = DateTime.now().add(timeout);
+    while (true) {
+      if (events.where(where).isNotEmpty) return;
+      if (DateTime.now().isAfter(deadline)) {
+        fail(
+          'timed out waiting for a matching event; saw: '
+          '${events.map((e) => '${e.source}/${e.data == null ? 'null' : 'data'}').join(', ')}',
+        );
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+  }
+
+  /// Matcher for the rebroadcast null: the cache-sourced `data == null` result
+  /// that a rebroadcast emits. (The initial loading event is also null-data but
+  /// sourced `loading`, so the source pins the rebroadcast.)
+  bool _isRebroadcastNull(QueryResult<String?> e) =>
+      e.data == null && e.source == QueryResultSource.cache;
+
+  test('evict notifies a watching query with one null rebroadcast', () async {
+    final link = MockLink();
+    final client = GraphQLClient(cache: getTestCache(), link: link);
+    when(link.request(any)).thenAnswer(
+      (_) => Stream.fromIterable([Response(data: _viewerData, response: {})]),
+    );
+
+    final observable = client.watchQuery(
+      WatchQueryOptions<String?>(
+        document: parseString('''
+          query Viewer {
+            viewer {
+              __typename
+              id
+              name
+            }
+          }
+        '''),
+        fetchResults: true,
+      ),
+    );
+
+    final events = <QueryResult<String?>>[];
+    final sub = observable.stream.listen(events.add);
+    addTearDown(sub.cancel);
+
+    // the initial fetch lands in the cache and on the stream
+    await _waitForEvent(events, (e) => e.data != null);
+    expect(events.last.data, isNotNull);
+
+    client.cache.evict('User:1');
+    await client.queryManager.maybeRebroadcastQueriesAsync();
+
+    // exactly one rebroadcast, carrying data == null from the cache
+    await _waitForEvent(events, _isRebroadcastNull);
+    expect(events.where(_isRebroadcastNull), hasLength(1));
+  });
+
+  test('a forced rebroadcast after the null does not duplicate it', () async {
+    final link = MockLink();
+    final client = GraphQLClient(cache: getTestCache(), link: link);
+    when(link.request(any)).thenAnswer(
+      (_) => Stream.fromIterable([Response(data: _viewerData, response: {})]),
+    );
+
+    final observable = client.watchQuery(
+      WatchQueryOptions<String?>(
+        document: parseString('''
+          query Viewer {
+            viewer {
+              __typename
+              id
+              name
+            }
+          }
+        '''),
+        fetchResults: true,
+      ),
+    );
+
+    final events = <QueryResult<String?>>[];
+    final sub = observable.stream.listen(events.add);
+    addTearDown(sub.cancel);
+
+    await _waitForEvent(events, (e) => e.data != null);
+    client.cache.evict('User:1');
+    await client.queryManager.maybeRebroadcastQueriesAsync();
+    await _waitForEvent(events, _isRebroadcastNull);
+    expect(events.where(_isRebroadcastNull), hasLength(1));
+
+    // bypass the broadcast flag, but the fixed guard
+    // (latestResult.data == null => no change) must suppress the duplicate null
+    await client.queryManager.maybeRebroadcastQueriesAsync(force: true);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(events.where(_isRebroadcastNull), hasLength(1));
+  });
+
+  test('TTL expiry drives a single null rebroadcast', () async {
+    final clock = _FakeClock();
+    final cache = GraphQLCache(
+      store: InMemoryStore(),
+      defaultTtl: const Duration(seconds: 30),
+      clock: clock.call,
+      partialDataPolicy: PartialDataCachePolicy.reject,
+    );
+    final link = MockLink();
+    final client = GraphQLClient(cache: cache, link: link);
+    when(link.request(any)).thenAnswer(
+      (_) => Stream.fromIterable([Response(data: _viewerData, response: {})]),
+    );
+
+    final observable = client.watchQuery(
+      WatchQueryOptions<String?>(
+        document: parseString('''
+          query Viewer {
+            viewer {
+              __typename
+              id
+              name
+            }
+          }
+        '''),
+        fetchResults: true,
+      ),
+    );
+
+    final events = <QueryResult<String?>>[];
+    final sub = observable.stream.listen(events.add);
+    addTearDown(sub.cancel);
+
+    await _waitForEvent(events, (e) => e.data != null);
+    expect(events.last.data, isNotNull);
+
+    // let the entity's TTL elapse; the sweep drops it on the next read
+    clock.advance(const Duration(seconds: 31));
+    // TTL expiry does not set cache.broadcastRequested (pre-existing, out of
+    // scope), so the rebroadcast is driven with force: true; the fixed
+    // _cachedDataHasChangedForAsync then emits the single null.
+    await client.queryManager.maybeRebroadcastQueriesAsync(force: true);
+
+    await _waitForEvent(events, _isRebroadcastNull);
+    expect(events.where(_isRebroadcastNull), hasLength(1));
+
+    // and no duplicate on a further forced rebroadcast
+    await client.queryManager.maybeRebroadcastQueriesAsync(force: true);
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(events.where(_isRebroadcastNull), hasLength(1));
   });
 }

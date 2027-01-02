@@ -1,4 +1,5 @@
 import 'package:gql_exec/gql_exec.dart';
+import 'package:gql_http_link/gql_http_link.dart';
 import 'package:gql_link/gql_link.dart';
 
 /// What a [CookieLink] does with cookies, mirroring the Fetch standard's
@@ -25,7 +26,9 @@ abstract class CookieStore {
   /// cookie applies.
   ///
   /// [sameOriginOnly] is [Credentials.sameOrigin]: when true, a cookie whose
-  /// domain is a parent of [uri]'s host is not returned.
+  /// domain is unrelated to [uri]'s host is not returned. A cookie set on a
+  /// parent domain (such as `example.com`) is still sent to a subdomain
+  /// (`sub.example.com`).
   String? cookieHeaderFor(Uri uri, {bool sameOriginOnly = true});
 
   /// Records every cookie carried by the `Set-Cookie` headers in [headers] as
@@ -168,16 +171,27 @@ class CookieLink extends Link {
           )
         : null;
 
-    await for (final Response response in next(_withCookie(request, cookie))) {
-      if (tracked) {
-        final HttpLinkResponseContext? context =
-            response.context.entry<HttpLinkResponseContext>();
-        final Map<String, String>? headers = context?.headers;
-        if (headers != null) {
-          cookieStore.addCookiesFromResponse(uri, headers);
+    try {
+      await for (final Response response
+          in next(_withCookie(request, cookie))) {
+        if (tracked) {
+          final HttpLinkResponseContext? context =
+              response.context.entry<HttpLinkResponseContext>();
+          final Map<String, String>? headers =
+              context == null ? null : _headersOf(context);
+          if (headers != null) {
+            cookieStore.addCookiesFromResponse(uri, headers);
+          }
         }
+        yield response;
       }
-      yield response;
+    } on HttpLinkServerException catch (error) {
+      // A non-2xx response can still clear a cookie (a 401 that logs the
+      // session out), so record its Set-Cookie before rethrowing.
+      if (tracked) {
+        cookieStore.addCookiesFromResponse(uri, error.response.headers);
+      }
+      rethrow;
     }
   }
 
@@ -203,6 +217,29 @@ class CookieLink extends Link {
         },
       ),
     );
+  }
+
+  /// The response headers to record cookies from.
+  ///
+  /// Prefers [HttpLinkResponseContext.rawHeaders] so repeated `set-cookie`
+  /// headers survive: `.headers` collapses each key to its last value, which
+  /// would drop every cookie but the last. Repeated `set-cookie` entries are
+  /// joined with `', '` (the `InMemoryCookieStore` parser splits them without
+  /// breaking `Expires` dates); every other key keeps its last value. Falls
+  /// back to `.headers` when no `rawHeaders` are present.
+  static Map<String, String>? _headersOf(HttpLinkResponseContext context) {
+    final rawHeaders = context.rawHeaders;
+    if (rawHeaders != null) {
+      return rawHeaders.map(
+        (key, values) => MapEntry(
+          key,
+          key.toLowerCase() == 'set-cookie'
+              ? values.join(', ')
+              : (values.isEmpty ? '' : values.last),
+        ),
+      );
+    }
+    return context.headers;
   }
 }
 
@@ -406,7 +443,7 @@ class _Cookie {
     // there is no host to check it against.
     if (sameOriginOnly) {
       final String host = uri.host.toLowerCase();
-      if (host != domain && !host.endsWith('.$domain')) return false;
+      if (!_domainMatches(host, domain)) return false;
     }
 
     return _pathMatches(uri.path);

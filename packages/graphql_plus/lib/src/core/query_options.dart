@@ -141,6 +141,8 @@ class QueryOptions<TParsed extends Object?> extends BaseOptions<TParsed> {
         context: context,
         parserFn: parserFn,
         queryRequestTimeout: queryRequestTimeout,
+        onComplete: onComplete,
+        onError: onError,
         cancellationToken: cancellationToken,
       );
 }
@@ -445,7 +447,7 @@ extension WithType on Request {
         .toList();
     if (operation.operationName != null) {
       definitions.removeWhere(
-        (node) => node.name!.value != operation.operationName,
+        (node) => node.name?.value != operation.operationName,
       );
     }
     // TODO differentiate error types, add exception

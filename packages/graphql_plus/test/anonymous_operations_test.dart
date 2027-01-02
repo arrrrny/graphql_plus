@@ -1,3 +1,6 @@
+import 'dart:io';
+
+import 'package:gql/ast.dart';
 import 'package:gql/language.dart';
 import 'package:test/test.dart';
 import 'package:mockito/mockito.dart';
@@ -169,5 +172,80 @@ void main() {
         expect(viewerHasStarred, true);
       });
     });
+  });
+
+  group('multi-operation documents with an anonymous operation', () {
+    // Regression for #87: the four operationName filters force-unwrapped
+    // `node.name!` and threw a null-check error on the anonymous definition.
+    const String multiOpSource = 'query { a } mutation Named { b }';
+
+    late HttpServer server;
+    late String serverUrl;
+    final List<String> methods = [];
+
+    setUp(() async {
+      methods.clear();
+      server = await HttpServer.bind('127.0.0.1', 0);
+      serverUrl = 'http://127.0.0.1:${server.port}/graphql';
+      server.listen((request) async {
+        methods.add(request.method);
+        request.response.statusCode = 200;
+        request.response.headers.contentType = ContentType.json;
+        request.response.write('{"data": {"ok": true}}');
+        await request.response.close();
+      });
+    });
+
+    tearDown(() => server.close(force: true));
+
+    Request _multiOpRequest() => Request(
+          operation: Operation(
+            document: parseString(multiOpSource),
+            operationName: 'Named',
+          ),
+          variables: <String, dynamic>{},
+          context: Context(),
+        );
+
+    test('QueryOptions.type picks the named mutation without throwing', () {
+      final options = QueryOptions(
+        document: parseString(multiOpSource),
+        operationName: 'Named',
+      );
+
+      expect(options.type, OperationType.mutation);
+    });
+
+    test('Request.type picks the named mutation without throwing', () {
+      final request = _multiOpRequest();
+
+      expect(request.type, OperationType.mutation);
+    });
+
+    test(
+      'CancellableHttpLink with useGETForQueries POSTs the named mutation',
+      () async {
+        final link = CancellableHttpLink(serverUrl, useGETForQueries: true);
+        final responses = await link.request(_multiOpRequest()).toList();
+
+        expect(methods, ['POST']);
+        expect(responses, hasLength(1));
+        expect(responses.single.data, {'ok': true});
+        await link.dispose();
+      },
+    );
+
+    test(
+      'DioLink with useGETForQueries POSTs the named mutation',
+      () async {
+        final link = DioLink(serverUrl, useGETForQueries: true);
+        final responses = await link.request(_multiOpRequest()).toList();
+
+        expect(methods, ['POST']);
+        expect(responses, hasLength(1));
+        expect(responses.single.data, {'ok': true});
+        await link.dispose();
+      },
+    );
   });
 }

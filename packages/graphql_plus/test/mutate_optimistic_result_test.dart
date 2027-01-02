@@ -253,4 +253,95 @@ void main() {
     await subscription.cancel();
     await watched.close();
   });
+
+  test(
+      'concurrent optimistic mutations isolate their patches and .update '
+      'children', () async {
+    final _CountingCache cache = _CountingCache();
+    final MockLink link = MockLink();
+    final GraphQLClient client = GraphQLClient(link: link, cache: cache);
+
+    final Completer<Response> firstNetwork = Completer<Response>();
+    final Completer<Response> secondNetwork = Completer<Response>();
+
+    when(link.request(any)).thenAnswer((Invocation invocation) {
+      final Request request = invocation.positionalArguments.first as Request;
+      final String id = request.variables['id'] as String;
+      return Stream.fromFuture(
+        id == '1' ? firstNetwork.future : secondNetwork.future,
+      );
+    });
+
+    final Request firstRequest = writeSingleRequest({'id': '1', 'name': 'a'});
+    final Request secondRequest = writeSingleRequest({'id': '2', 'name': 'b'});
+
+    // Both mutations are in flight at once, each carrying an optimisticResult
+    // and an `update` that writes a child patch ('<opId>.update').
+    final Future<QueryResult<Object?>> first = client.mutate<Object?>(
+      MutationOptions<Object?>(
+        document: writeSingleDocument,
+        variables: {'id': '1', 'name': 'optimisticFirst'},
+        optimisticResult: updateSingleResponse('optimisticFirst', id: '1').data,
+        update: (GraphQLDataProxy cache, QueryResult<Object?>? result) {
+          if (result != null && result.isOptimistic) {
+            cache.writeQuery(
+              firstRequest,
+              data:
+                  updateSingleResponse('optimisticFirstUpdated', id: '1').data!,
+            );
+          }
+        },
+      ),
+    );
+    final Future<QueryResult<Object?>> second = client.mutate<Object?>(
+      MutationOptions<Object?>(
+        document: writeSingleDocument,
+        variables: {'id': '2', 'name': 'optimisticSecond'},
+        optimisticResult:
+            updateSingleResponse('optimisticSecond', id: '2').data,
+        update: (GraphQLDataProxy cache, QueryResult<Object?>? result) {
+          if (result != null && result.isOptimistic) {
+            cache.writeQuery(
+              secondRequest,
+              data: updateSingleResponse('optimisticSecondUpdated', id: '2')
+                  .data!,
+            );
+          }
+        },
+      ),
+    );
+
+    // Mutation 1 settles first.
+    firstNetwork.complete(updateSingleResponse('networkFirst', id: '1'));
+    final QueryResult<Object?> firstResult = await first;
+    expect(firstResult.data!['updateSingle']['name'], 'networkFirst');
+
+    // The reported bug: settling mutation 1 wiped mutation 2's optimistic patch
+    // (and its .update child) because both shared the one-off id '0'.
+    expect(
+      cache.readQuery(secondRequest, optimistic: true)?['updateSingle']
+          ?['name'],
+      'optimisticSecondUpdated',
+      reason: 'settling mutation 1 removed mutation 2\'s optimistic patch '
+          '(both shared the _oneOffOpId)',
+    );
+
+    // Mutation 2 settles: its concrete value is stored and its patch cleared.
+    secondNetwork.complete(updateSingleResponse('networkSecond', id: '2'));
+    final QueryResult<Object?> secondResult = await second;
+    expect(secondResult.data!['updateSingle']['name'], 'networkSecond');
+
+    expect(
+      cache.readQuery(secondRequest, optimistic: false)?['updateSingle']
+          ?['name'],
+      'networkSecond',
+    );
+    expect(
+      cache.readQuery(firstRequest, optimistic: false)?['updateSingle']
+          ?['name'],
+      'networkFirst',
+    );
+    // both optimistic patches are cleaned up once their mutations settled
+    expect(cache.inflightOptimisticTransactions, 0);
+  });
 }

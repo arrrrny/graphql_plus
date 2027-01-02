@@ -242,6 +242,45 @@ void main() {
           ['a', 'b']);
     });
 
+    test('an immediate dispose while online replays nothing', () async {
+      final seen = <Request>[];
+      final queue = OfflineMutationQueue();
+      await queue.enqueue(
+        mutationRequest(variables: <String, dynamic>{'text': 'queued'}),
+      );
+      final link = OfflineMutationLink(
+        forward: recordingLink(seen),
+        connectivity: ManualConnectivityMonitor(isOnline: true),
+        queue: queue,
+      );
+
+      // Disposed right after construction, before the startup flush microtask
+      // can run: the queued mutation must not be replayed after dispose().
+      await link.dispose();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+
+      expect(seen, isEmpty);
+      expect(link.queue.length, 1);
+    });
+
+    test('flush after dispose delivers nothing', () async {
+      final seen = <Request>[];
+      final queue = OfflineMutationQueue();
+      await queue.enqueue(
+        mutationRequest(variables: <String, dynamic>{'text': 'queued'}),
+      );
+      final link = OfflineMutationLink(
+        forward: recordingLink(seen),
+        connectivity: ManualConnectivityMonitor(isOnline: true),
+        queue: queue,
+      );
+      await link.dispose();
+
+      expect(await link.flush(), 0);
+      expect(seen, isEmpty);
+      expect(link.queue.length, 1);
+    });
+
     test('a transport failure keeps the mutation queued and is reported',
         () async {
       final monitor = ManualConnectivityMonitor(isOnline: false);

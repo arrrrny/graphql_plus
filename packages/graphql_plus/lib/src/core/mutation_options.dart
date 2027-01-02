@@ -147,6 +147,7 @@ class MutationOptions<TParsed extends Object?> extends BaseOptions<TParsed> {
         fetchPolicy: fetchPolicy,
         errorPolicy: errorPolicy,
         cacheRereadPolicy: cacheRereadPolicy,
+        optimisticResult: optimisticResult,
         fetchResults: false,
         context: context,
         parserFn: parserFn,

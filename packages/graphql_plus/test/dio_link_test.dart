@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart' as dio;
+import 'dart:typed_data';
 import 'package:gql/language.dart';
 import 'package:graphql_plus/graphql_plus.dart';
 import 'package:http/http.dart' as http;
@@ -94,6 +95,30 @@ Future<Object> _errorOf(Link link, Request request) async {
     return error;
   }
   fail('expected the request to fail');
+}
+
+/// Fake transport delivering a genuine `badCertificate`-typed [dio.DioException].
+///
+/// dio 5.12.0 types a default self-signed handshake rejection as `unknown`
+/// (not `badCertificate`), and Dart 3.14 removed `HttpClient.context`, so a
+/// real handshake that is trusted then rejected at the leaf is not constructible
+/// here. The mapping under test is real; this seam only supplies the genuine
+/// exception of the type the issue maps to [NetworkException].
+class _BadCertificateAdapter implements dio.HttpClientAdapter {
+  @override
+  Future<dio.ResponseBody> fetch(
+    dio.RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    throw dio.DioException.badCertificate(
+      requestOptions: options,
+      error: 'certificate rejected',
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
 }
 
 void main() {
@@ -328,7 +353,9 @@ void main() {
       await link.dispose();
     });
 
-    test('reports a transport failure as a link exception', () async {
+    test(
+        'maps a dio timeout to a NetworkException carrying the DioException and uri',
+        () async {
       final server = await _Server(delay: const Duration(seconds: 2)).start();
       addTearDown(server.stop);
 
@@ -339,11 +366,75 @@ void main() {
         ),
       );
       final link = DioLink(server.url, client: client);
+      addTearDown(() async {
+        await link.dispose();
+        client.close(force: true);
+      });
+
       final error = await _errorOf(link, _request());
 
-      expect(error, isA<ServerException>());
-      await link.dispose();
-      client.close(force: true);
+      expect(error, isA<NetworkException>());
+      final networkError = error as NetworkException;
+      expect(networkError.uri, Uri.parse(server.url));
+      expect(networkError.originalException, isA<dio.DioException>());
+      expect(
+        (networkError.originalException as dio.DioException).type,
+        anyOf(
+          dio.DioExceptionType.receiveTimeout,
+          dio.DioExceptionType.connectionTimeout,
+        ),
+      );
+    });
+
+    test(
+        'maps a dio connection error to a NetworkException carrying the DioException and uri',
+        () async {
+      final server = await _Server().start();
+      final url = server.url;
+      await server.stop(); // close the port so the next connect is refused
+
+      final client = dio.Dio(
+        dio.BaseOptions(receiveTimeout: const Duration(seconds: 2)),
+      );
+      final link = DioLink(url, client: client);
+      addTearDown(() async {
+        await link.dispose();
+        client.close(force: true);
+      });
+
+      final error = await _errorOf(link, _request());
+
+      expect(error, isA<NetworkException>());
+      final networkError = error as NetworkException;
+      expect(networkError.uri, Uri.parse(url));
+      expect(networkError.originalException, isA<dio.DioException>());
+      expect(
+        (networkError.originalException as dio.DioException).type,
+        dio.DioExceptionType.connectionError,
+      );
+    });
+
+    test(
+        'maps a dio bad certificate to a NetworkException carrying the DioException and uri',
+        () async {
+      final target = 'https://bad-certificate.example/graphql';
+      final client = dio.Dio()..httpClientAdapter = _BadCertificateAdapter();
+      final link = DioLink(target, client: client);
+      addTearDown(() async {
+        await link.dispose();
+        client.close(force: true);
+      });
+
+      final error = await _errorOf(link, _request());
+
+      expect(error, isA<NetworkException>());
+      final networkError = error as NetworkException;
+      expect(networkError.uri, Uri.parse(target));
+      expect(networkError.originalException, isA<dio.DioException>());
+      expect(
+        (networkError.originalException as dio.DioException).type,
+        dio.DioExceptionType.badCertificate,
+      );
     });
 
     test(
@@ -400,6 +491,59 @@ void main() {
         expect(server.sent, hasLength(2));
         expect(server.sent.first.cookie, isNull);
         expect(server.sent.last.cookie, 'session=abc');
+        await link.dispose();
+      },
+    );
+
+    test(
+      'keeps every Set-Cookie header when several arrive from DioLink',
+      () async {
+        final server = await _Server(
+          setCookies: const ['session=abc; Path=/', 'csrf=xyz; Path=/'],
+        ).start();
+        addTearDown(server.stop);
+
+        final link = Link.from([
+          CookieLink(uri: Uri.parse(server.url)),
+          DioLink(server.url),
+        ]);
+
+        await link.request(_request()).drain<void>();
+        await link.request(_request()).drain<void>();
+
+        expect(server.sent, hasLength(2));
+        expect(server.sent.first.cookie, isNull);
+        expect(server.sent.last.cookie, contains('session=abc'));
+        expect(server.sent.last.cookie, contains('csrf=xyz'));
+        await link.dispose();
+      },
+    );
+
+    test(
+      're-joins a Set-Cookie carrying an Expires date without splitting it',
+      () async {
+        // The fix joins repeated raw set-cookie headers with ', '; the parser
+        // must not read the comma inside the Expires date as a separator, or
+        // the later cookie and the date itself get mangled.
+        final server = await _Server(
+          setCookies: const [
+            'long=1; Expires=Wed, 21 Oct 2037 07:28:00 GMT; Path=/',
+            'short=2; Path=/',
+          ],
+        ).start();
+        addTearDown(server.stop);
+
+        final link = Link.from([
+          CookieLink(uri: Uri.parse(server.url)),
+          DioLink(server.url),
+        ]);
+
+        await link.request(_request()).drain<void>();
+        await link.request(_request()).drain<void>();
+
+        expect(server.sent.last.cookie,
+            anyOf('long=1; short=2', 'short=2; long=1'));
+        expect(server.sent.last.cookie, isNot(contains('Expires=')));
         await link.dispose();
       },
     );
